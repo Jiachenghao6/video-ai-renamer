@@ -71,7 +71,9 @@ class OllamaVisionEngine(VisionEngine):
             pass
 
     # -- 识别 -------------------------------------------------------------
-    def describe(self, frames: list[bytes], reference: list[bytes] | None = None) -> SceneTags:
+    def describe(self, frames: list[bytes], reference: list[bytes] | None = None,
+                 audio: bytes | None = None) -> SceneTags:
+        # 本地视觉模型仅支持图片，audio 参数忽略（保持与抽象接口一致）。
         if not frames:
             raise EngineError("没有可用于识别的帧")
         ref = reference or []

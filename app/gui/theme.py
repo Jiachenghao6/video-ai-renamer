@@ -125,9 +125,9 @@ QComboBox QAbstractItemView {{
     selection-color: {INK};
 }}
 
-/* 次要按钮：透明底 + 细线，hover 仅描边变深 */
+/* 次要按钮：浅灰实底 + 细线，看得出是按钮；hover 描边变深、底色加深 */
 QPushButton {{
-    background-color: transparent;
+    background-color: #F5F5F6;
     border: 1px solid #D6D6D6;
     border-radius: 6px;
     padding: 6px 16px;
@@ -135,9 +135,16 @@ QPushButton {{
     color: {INK};
     font-weight: 500;
 }}
-QPushButton:hover {{ border: 1px solid {INK}; }}
-QPushButton:pressed {{ background-color: {HOVER_BG}; }}
-QPushButton:disabled {{ color: {GRAY_SOFT}; border-color: {LINE}; }}
+QPushButton:hover {{ background-color: {HOVER_BG}; border: 1px solid {INK}; }}
+QPushButton:pressed {{ background-color: #E8E8EA; }}
+QPushButton:disabled {{ background-color: #FAFAFA; color: {GRAY_SOFT}; border-color: {LINE}; }}
+
+/* 紧凑图标按钮（如刷新/增删）：小内边距，保证符号不被裁掉 */
+QPushButton#IconBtn {{
+    padding: 6px 6px;
+    font-size: 15px;
+    font-weight: 600;
+}}
 
 /* 主按钮：近黑实底，唯一重点 */
 QPushButton#PrimaryBtn {{

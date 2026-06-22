@@ -20,10 +20,14 @@ _CREATE_NO_WINDOW = 0x08000000 if hasattr(subprocess, "STARTUPINFO") else 0
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 
 try:
-    from PIL import Image, ImageFilter, ImageStat  # noqa: F401
+    from PIL import Image, ImageFilter, ImageOps, ImageStat  # noqa: F401
     _HAS_PIL = True
 except ImportError:  # pragma: no cover
     _HAS_PIL = False
+
+# 参考照片入库时的压缩目标：宽度足够保留人脸细节，体积远小于原图
+REFERENCE_MAX_WIDTH = 1280
+REFERENCE_QUALITY = 85
 
 
 def _run(args: list[str], capture_stdout: bool) -> subprocess.CompletedProcess:
@@ -72,6 +76,7 @@ def encode_image_file(path: str, max_width: int | None = None) -> bytes | None:
     max_width = max_width or config.FRAME_MAX_WIDTH
     try:
         img = Image.open(path)
+        img = ImageOps.exif_transpose(img)  # 按 EXIF 方向摆正，避免竖拍照片被横过来
         img = img.convert("RGB")
         if img.width > max_width:
             h = int(img.height * max_width / img.width)
@@ -79,6 +84,47 @@ def encode_image_file(path: str, max_width: int | None = None) -> bytes | None:
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=88)
         return buf.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def compress_image_file(
+    src: str,
+    dst_dir: str,
+    max_width: int = REFERENCE_MAX_WIDTH,
+    quality: int = REFERENCE_QUALITY,
+) -> str | None:
+    """把一张图片压缩后存到 dst_dir，返回目标路径；失败返回 None。
+
+    用于参考照片入库：等比缩放 + 重新编码成 JPEG，把动辄十兆的原图压到几百 KB，
+    既省磁盘也避免后续读入时上下文过大。无 Pillow 时退化为直接拷贝原文件。
+    """
+    import os
+    import shutil
+
+    if not _HAS_PIL:
+        try:
+            dst = os.path.join(dst_dir, os.path.basename(src))
+            shutil.copy2(src, dst)
+            return dst
+        except OSError:
+            return None
+    try:
+        img = Image.open(src)
+        img = ImageOps.exif_transpose(img)  # 按 EXIF 方向摆正
+        img = img.convert("RGB")
+        if img.width > max_width:
+            h = int(img.height * max_width / img.width)
+            img = img.resize((max_width, h))
+        stem = os.path.splitext(os.path.basename(src))[0]
+        dst = os.path.join(dst_dir, stem + ".jpg")
+        # 避免重名覆盖
+        i = 1
+        while os.path.exists(dst):
+            dst = os.path.join(dst_dir, f"{stem}_{i}.jpg")
+            i += 1
+        img.save(dst, "JPEG", quality=quality)
+        return dst
     except Exception:  # noqa: BLE001
         return None
 

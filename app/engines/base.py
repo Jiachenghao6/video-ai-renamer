@@ -21,13 +21,16 @@ class VisionEngine(ABC):
     display_name: str = "未命名引擎"
 
     @abstractmethod
-    def describe(self, frames: list[bytes], reference: list[bytes] | None = None) -> SceneTags:
+    def describe(self, frames: list[bytes], reference: list[bytes] | None = None,
+                 audio: bytes | None = None) -> SceneTags:
         """综合给定帧，输出三维度描述（可选叠加本人身份比对）。
 
         Args:
             frames: 同一段视频抽取的若干帧，每帧为图片字节（JPEG）。
             reference: 可选的「本人参考照片」字节列表；提供时模型会额外判断
                 视频主要人物是否为本人，并在结果的 is_self 中返回。
+            audio: 可选的视频音频片段（MP3 字节）；提供时支持「图+音」混合输入的
+                云端模型会结合人声/对话/环境声辅助判断。仅图片的后端会忽略它。
         Returns:
             SceneTags：主体动作 / 场景环境 / 氛围调性 / is_self + 原始输出。
         Raises:

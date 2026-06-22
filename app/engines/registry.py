@@ -30,8 +30,14 @@ def get_engine(
     model: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
+    api_keys: list[str] | None = None,
+    auto_route: bool = False,
 ) -> VisionEngine:
-    """按 key + 运行时参数创建引擎实例。"""
+    """按 key + 运行时参数创建引擎实例。
+
+    api_keys 为有序的多 key 列表（首个为当前选中）；auto_route 为限额自动切换开关。
+    仍兼容只传单个 api_key 的老调用。
+    """
     key = key or config.ENGINE
     spec = engine_spec(key)
     kind = spec["kind"]
@@ -45,6 +51,8 @@ def get_engine(
             base_url=base_url or spec.get("base_url", ""),
             model=model or (models[0] if models else ""),
             api_key=api_key,
+            api_keys=api_keys,
+            auto_route=auto_route,
             display_name=spec["name"],
         )
 

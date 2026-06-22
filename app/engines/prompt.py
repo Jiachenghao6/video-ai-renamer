@@ -43,11 +43,24 @@ _IDENTITY_SUFFIX = (
 )
 
 
-def build_prompt(with_identity: bool = False, reference_count: int = 0) -> str:
-    """构造发给模型的中文 prompt。with_identity=True 时加入本人身份比对。"""
+_AUDIO_SUFFIX = (
+    "\n\n另外：你还会收到这段视频的【音频片段】。请结合里面的人声、对话内容与环境声，"
+    "辅助判断上面的主体动作、场景环境与氛围调性（音频仅作线索，输出格式不变）。"
+)
+
+
+def build_prompt(with_identity: bool = False, reference_count: int = 0,
+                 with_audio: bool = False) -> str:
+    """构造发给模型的中文 prompt。
+
+    with_identity=True 时加入本人身份比对；with_audio=True 时加入音频辅助说明。
+    """
+    prompt = PROMPT
     if with_identity and reference_count > 0:
-        return _IDENTITY_PREFIX.format(k=reference_count) + PROMPT + _IDENTITY_SUFFIX
-    return PROMPT
+        prompt = _IDENTITY_PREFIX.format(k=reference_count) + prompt + _IDENTITY_SUFFIX
+    if with_audio:
+        prompt = prompt + _AUDIO_SUFFIX
+    return prompt
 
 
 def parse_scene_tags(text: str) -> SceneTags:

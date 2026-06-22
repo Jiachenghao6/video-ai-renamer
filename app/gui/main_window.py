@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
@@ -18,7 +17,7 @@ from ..core import history as history_mod
 from ..core import renamer as renamer_mod
 from ..core import frames as frames_mod
 from ..core.ledger import Ledger
-from ..core.scanner import scan_videos, display_name
+from ..core.scanner import scan_videos_multi, display_name_multi
 from ..engines import registry
 from ..models import Batch, RenameRecord
 from .worker import BatchWorker, ModelListWorker
@@ -43,12 +42,13 @@ class MainWindow(QMainWindow):
 
         self._settings = Settings()
         self._active_engine: str | None = None
-        self._folder: str = ""
+        self._folders: list[str] = []
         self._paths: list[str] = []
         self._worker: BatchWorker | None = None
         self._current_batch: Batch | None = None
         self._row_record: dict[int, RenameRecord] = {}
         self._loading = False
+        self._key_loading = False  # 程序化填充 key 控件时不回写设置
         self._ready = False  # 初始化期间不触发自动保存
 
         # 文本框改动延迟写盘（防每次按键都写）
@@ -102,12 +102,18 @@ class MainWindow(QMainWindow):
         frow.addWidget(lbl_folder)
         self.folder_edit = QLineEdit()
         self.folder_edit.setReadOnly(True)
-        self.folder_edit.setPlaceholderText("选择，或把文件夹直接拖到窗口里")
+        self.folder_edit.setPlaceholderText("添加一个或多个文件夹，或直接把文件夹拖到窗口里")
         frow.addWidget(self.folder_edit, 1)
-        self.choose_btn = QPushButton("选择…")
+        self.choose_btn = QPushButton("添加文件夹…")
+        self.choose_btn.setToolTip("可多次添加不同文件夹一起处理")
         self.choose_btn.setCursor(Qt.PointingHandCursor)
         self.choose_btn.clicked.connect(self._choose_folder)
         frow.addWidget(self.choose_btn)
+        self.clear_folders_btn = QPushButton("清空")
+        self.clear_folders_btn.setToolTip("清空已添加的文件夹")
+        self.clear_folders_btn.setCursor(Qt.PointingHandCursor)
+        self.clear_folders_btn.clicked.connect(self._clear_folders)
+        frow.addWidget(self.clear_folders_btn)
         root.addLayout(frow)
 
         # 选项行：引擎 / 模型 / 递归 / 跳过
@@ -128,10 +134,9 @@ class MainWindow(QMainWindow):
         self.model_combo.setEditable(True)
         self.model_combo.setMinimumWidth(190)
         opt.addWidget(self.model_combo)
-        self.refresh_btn = QPushButton("↻")
+        self.refresh_btn = QPushButton("↻ 刷新模型")
         self.refresh_btn.setToolTip("拉取当前可用模型（云端查官方接口；本地列已下载模型）")
         self.refresh_btn.setCursor(Qt.PointingHandCursor)
-        self.refresh_btn.setFixedWidth(34)
         self.refresh_btn.clicked.connect(self._refresh_models)
         opt.addWidget(self.refresh_btn)
 
@@ -188,6 +193,15 @@ class MainWindow(QMainWindow):
         self.frame_width_spin.setValue(self._settings.frame_max_width)
         self.frame_width_spin.setToolTip("帧的最大宽度（像素），越大越清晰但越慢")
         fr.addWidget(self.frame_width_spin)
+
+        fr.addSpacing(10)
+        self.audio_cb = QCheckBox("附带音频")
+        self.audio_cb.setToolTip(
+            "抽帧的同时抽取低码率音频一起发给模型，结合人声/对话辅助识别（仅云端模型有效，"
+            f"只取前 {config.AUDIO_MAX_SECONDS // 60} 分钟）"
+        )
+        self.audio_cb.setChecked(self._settings.extract_audio)
+        fr.addWidget(self.audio_cb)
 
         fr.addSpacing(10)
         fr.addWidget(QLabel("速率", objectName="SectionLabel"))
@@ -252,15 +266,40 @@ class MainWindow(QMainWindow):
         lbl_key = QLabel("API Key", objectName="SectionLabel")
         lbl_key.setFixedWidth(72)
         api.addWidget(lbl_key)
+        # 多 key：下拉切换 + 名称 + 值 + 增删 + 自动路由
+        self.key_combo = QComboBox()
+        self.key_combo.setMinimumWidth(96)
+        self.key_combo.setToolTip("在多个已保存的 API Key 之间切换")
+        self.key_combo.currentIndexChanged.connect(self._on_key_selected)
+        api.addWidget(self.key_combo)
+        self.key_name_edit = QLineEdit()
+        self.key_name_edit.setPlaceholderText("名称")
+        self.key_name_edit.setMaximumWidth(84)
+        self.key_name_edit.setToolTip("给这个 Key 起个名字，方便区分")
+        api.addWidget(self.key_name_edit)
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.Password)
-        self.key_edit.setPlaceholderText("粘贴所选服务的 API Key（仅本机保存）")
+        self.key_edit.setPlaceholderText("粘贴 API Key（仅本机保存）")
         api.addWidget(self.key_edit, 1)
         self.show_key_cb = QCheckBox("显示")
         self.show_key_cb.toggled.connect(
             lambda on: self.key_edit.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password)
         )
         api.addWidget(self.show_key_cb)
+        self.add_key_btn = QPushButton("＋ 新增")
+        self.add_key_btn.setCursor(Qt.PointingHandCursor)
+        self.add_key_btn.setToolTip("新增一个 API Key")
+        self.add_key_btn.clicked.connect(self._add_key)
+        api.addWidget(self.add_key_btn)
+        self.del_key_btn = QPushButton("✕ 删除")
+        self.del_key_btn.setCursor(Qt.PointingHandCursor)
+        self.del_key_btn.setToolTip("删除当前选中的 API Key")
+        self.del_key_btn.clicked.connect(self._del_key)
+        api.addWidget(self.del_key_btn)
+        self.auto_route_cb = QCheckBox("限额自动切换")
+        self.auto_route_cb.setToolTip("某个 Key 被限额(429)时自动换用下一个，直到全部被限额")
+        self.auto_route_cb.setChecked(self._settings.auto_route)
+        api.addWidget(self.auto_route_cb)
         self.baseurl_label = QLabel("接口地址", objectName="SectionLabel")
         api.addWidget(self.baseurl_label)
         self.baseurl_edit = QLineEdit()
@@ -347,11 +386,8 @@ class MainWindow(QMainWindow):
         dst = reference_dir()
         copied = 0
         for f in files:
-            try:
-                shutil.copy2(f, os.path.join(dst, os.path.basename(f)))
+            if frames_mod.compress_image_file(f, dst):  # 入库即压缩，十兆原图压到几百 KB
                 copied += 1
-            except OSError:
-                pass
         self._update_photos_label()
         if copied and not self.flag_self_cb.isChecked():
             self.flag_self_cb.setChecked(True)  # 加了照片自动开启标注
@@ -379,7 +415,7 @@ class MainWindow(QMainWindow):
         spec = registry.engine_spec(engine_key)
         self._settings.models[engine_key] = self.model_combo.currentText().strip()
         if spec.get("needs_key"):
-            self._settings.api_keys[engine_key] = self.key_edit.text().strip()
+            self._save_key_fields_into(engine_key)
         if spec.get("needs_base_url"):
             self._settings.custom_base_url = self.baseurl_edit.text().strip()
 
@@ -401,12 +437,103 @@ class MainWindow(QMainWindow):
         needs_key = spec.get("needs_key", False)
         self.api_container.setVisible(needs_key)
         if needs_key:
-            self.key_edit.setText(self._settings.key_for(key))
+            self._rebuild_key_combo()
         needs_base = spec.get("needs_base_url", False)
         self.baseurl_label.setVisible(needs_base)
         self.baseurl_edit.setVisible(needs_base)
         if needs_base:
             self.baseurl_edit.setText(self._settings.custom_base_url or spec.get("base_url", ""))
+
+    # ----------------------------------------------------- 多 API Key 管理
+    @staticmethod
+    def _key_label(i: int, k: dict) -> str:
+        name = (k.get("name") or "").strip()
+        return name if name else f"Key {i + 1}"
+
+    def _rebuild_key_combo(self) -> None:
+        """按当前引擎的保存列表重建 key 下拉，并载入选中项到输入框。"""
+        eng = self._current_engine_key()
+        keys = self._settings.keys_for(eng)
+        self._key_loading = True
+        self.key_combo.clear()
+        for i, k in enumerate(keys):
+            self.key_combo.addItem(self._key_label(i, k))
+        if keys:
+            self.key_combo.setCurrentIndex(self._settings.active_index(eng))
+        self._key_loading = False
+        self._load_active_key_into_fields()
+
+    def _load_active_key_into_fields(self) -> None:
+        eng = self._current_engine_key()
+        keys = self._settings.keys_for(eng)
+        self._key_loading = True
+        if keys:
+            idx = max(0, min(self.key_combo.currentIndex(), len(keys) - 1))
+            self.key_name_edit.setText(keys[idx].get("name") or "")
+            self.key_edit.setText(keys[idx].get("key") or "")
+        else:
+            self.key_name_edit.clear()
+            self.key_edit.clear()
+        has = bool(keys)
+        self.key_name_edit.setEnabled(has)
+        self.key_edit.setEnabled(has)
+        self.del_key_btn.setEnabled(has)
+        self._key_loading = False
+
+    def _save_key_fields_into(self, engine: str) -> None:
+        """把当前名称/值写回指定引擎选中的 key 条目（无条目但有值则新建）。"""
+        keys = self._settings.keys_for(engine)
+        name = self.key_name_edit.text().strip()
+        val = self.key_edit.text().strip()
+        idx = self.key_combo.currentIndex()
+        if 0 <= idx < len(keys):
+            keys[idx]["name"] = name
+            keys[idx]["key"] = val
+        elif val:
+            keys.append({"name": name or "Key 1", "key": val})
+            self._settings.active_key[engine] = len(keys) - 1
+
+    def _on_key_selected(self, idx: int) -> None:
+        if self._key_loading:
+            return
+        eng = self._current_engine_key()
+        if idx >= 0:
+            self._settings.active_key[eng] = idx
+        self._load_active_key_into_fields()
+        self._autosave()
+
+    def _on_key_fields_changed(self, *_args) -> None:
+        if self._key_loading:
+            return
+        eng = self._current_engine_key()
+        keys = self._settings.keys_for(eng)
+        idx = self.key_combo.currentIndex()
+        if 0 <= idx < len(keys):
+            keys[idx]["name"] = self.key_name_edit.text().strip()
+            keys[idx]["key"] = self.key_edit.text().strip()
+            self._key_loading = True
+            self.key_combo.setItemText(idx, self._key_label(idx, keys[idx]))
+            self._key_loading = False
+        self._schedule_save()
+
+    def _add_key(self) -> None:
+        eng = self._current_engine_key()
+        keys = self._settings.keys_for(eng)
+        keys.append({"name": f"Key {len(keys) + 1}", "key": ""})
+        self._settings.active_key[eng] = len(keys) - 1
+        self._rebuild_key_combo()
+        self.key_edit.setFocus()
+        self._autosave()
+
+    def _del_key(self) -> None:
+        eng = self._current_engine_key()
+        keys = self._settings.keys_for(eng)
+        idx = self.key_combo.currentIndex()
+        if 0 <= idx < len(keys):
+            keys.pop(idx)
+            self._settings.active_key[eng] = max(0, min(idx, len(keys) - 1))
+            self._rebuild_key_combo()
+            self._autosave()
 
     # ----------------------------------------------------- 刷新模型列表
     def _refresh_models(self) -> None:
@@ -454,10 +581,12 @@ class MainWindow(QMainWindow):
         self._settings.frame_candidates = self.frame_cand_spin.value()
         self._settings.frame_max_width = self.frame_width_spin.value()
         self._settings.frame_auto = self.frame_auto_cb.isChecked()
+        self._settings.extract_audio = self.audio_cb.isChecked()
         self._settings.rpm = self.rpm_spin.value()
         self._settings.flag_self = self.flag_self_cb.isChecked()
         self._settings.self_tag = self.self_tag_edit.text().strip()
         self._settings.self_threshold = self.self_threshold_spin.value()
+        self._settings.auto_route = self.auto_route_cb.isChecked()
         self._settings.save()
 
     # ----------------------------------------------------- 改即存（自动保存）
@@ -474,10 +603,14 @@ class MainWindow(QMainWindow):
         self.recursive_cb.toggled.connect(self._autosave)
         self.skip_named_cb.toggled.connect(self._autosave)
         self.frame_auto_cb.toggled.connect(self._autosave)
+        self.audio_cb.toggled.connect(self._autosave)
         self.flag_self_cb.toggled.connect(self._autosave)
         self.self_threshold_spin.valueChanged.connect(self._autosave)
-        # 文本框（API Key / 接口地址 / 标记名）：防抖写盘，避免每次按键都写
-        self.key_edit.textChanged.connect(self._schedule_save)
+        self.auto_route_cb.toggled.connect(self._autosave)
+        # 文本框：防抖写盘，避免每次按键都写
+        # key 名称/值改动先即时回写设置（_on_key_fields_changed 内部再防抖落盘）
+        self.key_name_edit.textChanged.connect(self._on_key_fields_changed)
+        self.key_edit.textChanged.connect(self._on_key_fields_changed)
         self.baseurl_edit.textChanged.connect(self._schedule_save)
         self.self_tag_edit.textChanged.connect(self._schedule_save)
 
@@ -500,34 +633,64 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event):  # noqa: N802
+        added = False
         for url in event.mimeData().urls():
             p = url.toLocalFile()
             if not p:
                 continue
             folder = p if os.path.isdir(p) else os.path.dirname(p)
             if os.path.isdir(folder):
-                self._set_folder(folder)
-                break
+                added = self._add_folder(folder) or added
+        if added:
+            self._load_folder_into_table()
         event.acceptProposedAction()
 
     # -------------------------------------------------------------- 文件夹
     def _choose_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "选择待处理文件夹", self._folder or "")
-        if folder:
-            self._set_folder(folder)
+        start = self._folders[-1] if self._folders else ""
+        folder = QFileDialog.getExistingDirectory(self, "添加待处理文件夹", start)
+        if folder and self._add_folder(folder):
+            self._load_folder_into_table()
 
-    def _set_folder(self, folder: str) -> None:
-        self._folder = folder
-        self.folder_edit.setText(folder)
-        self._load_folder_into_table()
+    def _add_folder(self, folder: str) -> bool:
+        """把一个文件夹加入待处理列表（已存在则忽略）。返回是否真的新增。"""
+        norm = os.path.normcase(os.path.abspath(folder))
+        if any(os.path.normcase(os.path.abspath(f)) == norm for f in self._folders):
+            return False
+        self._folders.append(folder)
+        self._update_folder_edit()
+        return True
+
+    def _clear_folders(self) -> None:
+        self._folders = []
+        self._paths = []
+        self._update_folder_edit()
+        self._loading = True
+        self.table.setRowCount(0)
+        self._loading = False
+        self.start_btn.setEnabled(False)
+        self.progress.setValue(0)
+        self.progress_label.setText("")
+
+    def _update_folder_edit(self) -> None:
+        """只读框里显示已添加文件夹的摘要。"""
+        n = len(self._folders)
+        if n == 0:
+            self.folder_edit.setText("")
+        elif n == 1:
+            self.folder_edit.setText(self._folders[0])
+        else:
+            names = "、".join(os.path.basename(f.rstrip("/\\")) or f for f in self._folders)
+            self.folder_edit.setText(f"{n} 个文件夹：{names}")
+        self.folder_edit.setToolTip("\n".join(self._folders))
 
     def _load_folder_into_table(self) -> None:
-        if not self._folder:
+        if not self._folders:
             return
         self._current_batch = None
         self._row_record = {}
         recursive = self.recursive_cb.isChecked()
-        self._paths = scan_videos(self._folder, recursive=recursive)
+        self._paths = scan_videos_multi(self._folders, recursive=recursive)
         ledger = Ledger()
 
         self._loading = True
@@ -537,7 +700,7 @@ class MainWindow(QMainWindow):
             processed = ledger.is_processed(path)
             if processed:
                 named_count += 1
-            self._append_row(display_name(path, self._folder), "",
+            self._append_row(display_name_multi(path, self._folders), "",
                              "已命名" if processed else "未命名", dim=processed)
         self._loading = False
 
@@ -548,7 +711,7 @@ class MainWindow(QMainWindow):
                 f"共 {len(self._paths)} 个 · 已命名 {named_count} · 未命名 {len(self._paths) - named_count}"
             )
         else:
-            self.progress_label.setText("该文件夹没有视频")
+            self.progress_label.setText("所选文件夹没有视频")
 
     def _append_row(self, original: str, new_name: str, status: str, dim: bool = False) -> int:
         row = self.table.rowCount()
@@ -580,16 +743,19 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- 处理
     def _start(self) -> None:
-        if not self._folder:
+        if not self._folders:
             return
         key = self._current_engine_key()
         spec = registry.engine_spec(key)
         model = self.model_combo.currentText().strip()
-        api_key = self.key_edit.text().strip()
         base_url = self.baseurl_edit.text().strip() if spec.get("needs_base_url") else ""
 
-        if spec.get("needs_key") and not api_key:
-            QMessageBox.warning(self, "缺少 API Key", f"{spec['name']} 需要先填写 API Key。")
+        self._persist_settings()  # 先存，确保 settings 里的 key 列表/选中项最新
+        api_keys = self._settings.ordered_keys(key) if spec.get("needs_key") else []
+        auto_route = self.auto_route_cb.isChecked()
+
+        if spec.get("needs_key") and not api_keys:
+            QMessageBox.warning(self, "缺少 API Key", f"{spec['name']} 需要先填写至少一个 API Key。")
             return
         if spec.get("needs_base_url") and not base_url:
             QMessageBox.warning(self, "缺少接口地址", "自定义端点需要填写接口地址（base_url）。")
@@ -604,7 +770,6 @@ class MainWindow(QMainWindow):
             if not reference:
                 QMessageBox.information(self, "本人识别", "已开启「识别到本人时标注」，但还没添加本人照片。\n本次将不进行本人比对。")
 
-        self._persist_settings()
         self._set_busy(True)
         self._load_folder_into_table()
         total = self.table.rowCount()
@@ -616,12 +781,14 @@ class MainWindow(QMainWindow):
         self.progress_label.setText(f"准备中… 共 {total} 个")
 
         self._worker = BatchWorker(
-            self._folder, key, model,
+            list(self._folders), key, model,
             self.recursive_cb.isChecked(), self.skip_named_cb.isChecked(),
-            api_key=api_key, base_url=base_url,
+            api_key=(api_keys[0] if api_keys else ""), base_url=base_url,
+            api_keys=api_keys, auto_route=auto_route,
             frame_opts=self._frame_opts(), rpm=self.rpm_spin.value(),
             reference=reference, self_tag=self_tag,
             self_threshold=self.self_threshold_spin.value(),
+            extract_audio=self.audio_cb.isChecked(),
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_ok.connect(self._on_finished)
@@ -670,6 +837,7 @@ class MainWindow(QMainWindow):
     def _set_busy(self, busy: bool) -> None:
         self.start_btn.setEnabled(not busy and self.table.rowCount() > 0)
         self.choose_btn.setEnabled(not busy)
+        self.clear_folders_btn.setEnabled(not busy)
         self.engine_combo.setEnabled(not busy)
         self.model_combo.setEnabled(not busy)
         self.refresh_btn.setEnabled(not busy)
@@ -740,7 +908,7 @@ class MainWindow(QMainWindow):
         if fail:
             msg += f"\n{fail} 个失败：\n" + "\n".join(errors[:10])
         QMessageBox.information(self, "撤销完成", msg)
-        if self._folder:
+        if self._folders:
             self._load_folder_into_table()
         self._refresh_undo_button()
 

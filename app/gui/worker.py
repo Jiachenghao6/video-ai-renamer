@@ -35,25 +35,29 @@ class BatchWorker(QThread):
     # 出错（如 Ollama 未启动 / 模型缺失）: 错误信息
     failed = Signal(str)
 
-    def __init__(self, folder: str, engine_key: str, model: str,
+    def __init__(self, folders: list[str], engine_key: str, model: str,
                  recursive: bool, skip_named: bool,
                  api_key: str = "", base_url: str = "",
+                 api_keys: list[str] | None = None, auto_route: bool = False,
                  frame_opts: dict | None = None, rpm: int = 0,
                  reference: list[bytes] | None = None, self_tag: str = "",
-                 self_threshold: int = 60, parent=None):
+                 self_threshold: int = 60, extract_audio: bool = False, parent=None):
         super().__init__(parent)
-        self._folder = folder
+        self._folders = folders
         self._engine_key = engine_key
         self._model = model
         self._recursive = recursive
         self._skip_named = skip_named
         self._api_key = api_key
         self._base_url = base_url
+        self._api_keys = api_keys or ([api_key] if api_key else [])
+        self._auto_route = auto_route
         self._frame_opts = frame_opts or {}
         self._rpm = rpm
         self._reference = reference or []
         self._self_tag = self_tag
         self._self_threshold = self_threshold
+        self._extract_audio = extract_audio
         self._stop = False
 
     def request_stop(self) -> None:
@@ -64,9 +68,10 @@ class BatchWorker(QThread):
             engine = registry.get_engine(
                 self._engine_key, model=self._model,
                 api_key=self._api_key, base_url=self._base_url,
+                api_keys=self._api_keys, auto_route=self._auto_route,
             )
             batch = processor.run_batch(
-                self._folder,
+                self._folders,
                 engine,
                 recursive=self._recursive,
                 skip_named=self._skip_named,
@@ -75,6 +80,7 @@ class BatchWorker(QThread):
                 reference=self._reference,
                 self_tag=self._self_tag,
                 self_threshold=self._self_threshold,
+                extract_audio=self._extract_audio,
                 progress_cb=lambda done, total, rec: self.progress.emit(done, total, rec),
                 should_stop=lambda: self._stop,
             )

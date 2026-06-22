@@ -48,7 +48,10 @@ class Settings:
         self.path = path or SETTINGS_PATH
         self.engine: str = config.ENGINE
         self.models: dict[str, str] = {}     # 每个引擎记住各自的模型选择
-        self.api_keys: dict[str, str] = {}   # 每个引擎记住各自的 key
+        # 每个引擎可保存多个命名的 API Key：{engine: [{"name","key"}, ...]}
+        self.api_keys: dict[str, list[dict]] = {}
+        self.active_key: dict[str, int] = {}  # 每个引擎当前选中的 key 下标
+        self.auto_route: bool = config.AUTO_ROUTE_DEFAULT  # 限额时自动切换 key
         self.custom_base_url: str = ""
         # 抽帧设置
         self.frame_mode: str = config.FRAME_MODE_DEFAULT
@@ -56,6 +59,7 @@ class Settings:
         self.frame_candidates: int = config.FRAME_CANDIDATES_DEFAULT
         self.frame_max_width: int = config.FRAME_MAX_WIDTH
         self.frame_auto: bool = config.FRAME_AUTO_DEFAULT
+        self.extract_audio: bool = config.EXTRACT_AUDIO_DEFAULT
         self.rpm: int = config.RPM_DEFAULT
         # 本人识别
         self.flag_self: bool = False
@@ -71,13 +75,16 @@ class Settings:
             return
         self.engine = d.get("engine", self.engine)
         self.models = dict(d.get("models", {}))
-        self.api_keys = dict(d.get("api_keys", {}))
+        self.api_keys = _migrate_api_keys(d.get("api_keys", {}))
+        self.active_key = {k: int(v) for k, v in dict(d.get("active_key", {})).items()}
+        self.auto_route = bool(d.get("auto_route", self.auto_route))
         self.custom_base_url = d.get("custom_base_url", "")
         self.frame_mode = d.get("frame_mode", self.frame_mode)
         self.frame_count = int(d.get("frame_count", self.frame_count))
         self.frame_candidates = int(d.get("frame_candidates", self.frame_candidates))
         self.frame_max_width = int(d.get("frame_max_width", self.frame_max_width))
         self.frame_auto = bool(d.get("frame_auto", self.frame_auto))
+        self.extract_audio = bool(d.get("extract_audio", self.extract_audio))
         self.rpm = int(d.get("rpm", self.rpm))
         self.flag_self = bool(d.get("flag_self", self.flag_self))
         self.self_tag = d.get("self_tag", self.self_tag)
@@ -89,12 +96,15 @@ class Settings:
             "engine": self.engine,
             "models": self.models,
             "api_keys": self.api_keys,
+            "active_key": self.active_key,
+            "auto_route": self.auto_route,
             "custom_base_url": self.custom_base_url,
             "frame_mode": self.frame_mode,
             "frame_count": self.frame_count,
             "frame_candidates": self.frame_candidates,
             "frame_max_width": self.frame_max_width,
             "frame_auto": self.frame_auto,
+            "extract_audio": self.extract_audio,
             "rpm": self.rpm,
             "flag_self": self.flag_self,
             "self_tag": self.self_tag,
@@ -107,5 +117,53 @@ class Settings:
     def model_for(self, engine: str, default: str = "") -> str:
         return self.models.get(engine, default)
 
-    def key_for(self, engine: str) -> str:
-        return self.api_keys.get(engine, "")
+    def keys_for(self, engine: str) -> list[dict]:
+        """返回该引擎保存的所有命名 key（[{"name","key"}, ...]）。"""
+        return self.api_keys.setdefault(engine, [])
+
+    def active_index(self, engine: str) -> int:
+        """当前选中的 key 下标（越界时夹到合法范围）。"""
+        lst = self.api_keys.get(engine) or []
+        if not lst:
+            return 0
+        return max(0, min(self.active_key.get(engine, 0), len(lst) - 1))
+
+    def ordered_keys(self, engine: str) -> list[str]:
+        """用于自动路由的 key 列表：当前选中的排第一，其余按原顺序跟随，去空去重。"""
+        lst = self.api_keys.get(engine) or []
+        if not lst:
+            return []
+        ai = self.active_index(engine)
+        rotated = lst[ai:] + lst[:ai]
+        out: list[str] = []
+        for item in rotated:
+            k = (item.get("key") or "").strip()
+            if k and k not in out:
+                out.append(k)
+        return out
+
+
+def _migrate_api_keys(raw) -> dict[str, list[dict]]:
+    """把磁盘上的 api_keys 归一化成 {engine: [{"name","key"}, ...]}。
+
+    兼容旧格式（每个引擎只存一个字符串 key），也容错 list 里混入纯字符串。
+    """
+    out: dict[str, list[dict]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for engine, val in raw.items():
+        items: list[dict] = []
+        if isinstance(val, str):
+            if val.strip():
+                items.append({"name": "默认", "key": val.strip()})
+        elif isinstance(val, list):
+            for it in val:
+                if isinstance(it, dict) and (it.get("key") or "").strip():
+                    items.append({
+                        "name": str(it.get("name") or "").strip(),
+                        "key": str(it.get("key") or "").strip(),
+                    })
+                elif isinstance(it, str) and it.strip():
+                    items.append({"name": "", "key": it.strip()})
+        out[engine] = items
+    return out

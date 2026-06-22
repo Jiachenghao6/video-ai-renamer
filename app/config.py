@@ -22,10 +22,15 @@ API_TIMEOUT = 120     # 云端 API 单次识别超时（秒）
 RPM_DEFAULT = 0
 RPM_RANGE = (0, 600)
 
-# 云端 API 自动重试（限流 429 / 服务端 5xx / 网络错误 / 有限的 403）
+# 云端 API 自动重试（限流 429 / 服务端 5xx / 网络错误）
 API_MAX_RETRIES = 4
 API_RETRY_BASE = 2.0   # 指数退避基数（秒）
 API_RETRY_CAP = 20.0   # 单次最长等待（秒）
+
+# 多 API Key 自动路由：某个 key 触发 429（限额/限速）时自动切到下一个；
+# 所有 key 都 429 则整体冷却后再从头试，最多重试这么多轮，仍不行才报错。
+AUTO_ROUTE_DEFAULT = True
+KEY_ROUTE_MAX_PASSES = 3
 
 # 本地 Ollama 模型预置（可在界面里自行输入其它）。
 # 适配 RTX 4060 Ti 16GB：7b/12b 类可全显存；32b 会溢出到内存、变慢。
@@ -124,6 +129,15 @@ FRAME_WIDTH_RANGE = (384, 1536)
 # 本人识别：相似度 ≥ 阈值才算「本人」。调低更宽松（化妆/换造型也算），调高更严格。
 SELF_THRESHOLD_DEFAULT = 60
 SELF_THRESHOLD_RANGE = (0, 100)
+
+# ---------------------------------------------------------------------------
+# 抽音（混合识别：把视频音轨抽成极低码率 MP3，连同画面帧一起发给云端多模态模型）
+# ---------------------------------------------------------------------------
+EXTRACT_AUDIO_DEFAULT = False   # 是否附带音频识别（默认关，opt-in；仅云端模型有效）
+AUDIO_BITRATE = "16k"           # MP3 码率：够听清人声、体积极小
+AUDIO_SAMPLE_RATE = 16000       # 采样率 16kHz（人声足够）
+AUDIO_CHANNELS = 1              # 单声道
+AUDIO_MAX_SECONDS = 300         # 只抽前 N 秒（音频按时长计 token，截断控制长视频成本）
 
 
 def auto_frame_count(duration_sec: float) -> int:
