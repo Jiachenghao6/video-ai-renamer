@@ -1,0 +1,50 @@
+"""所有识别后端共享的 prompt 与输出解析逻辑。
+
+prompt 与三维度解析与后端无关（本地 Ollama / 云端 API 通用），集中在这里，
+避免在每个引擎里重复，也保证不同后端行为一致。
+"""
+from __future__ import annotations
+
+import re
+
+from .. import config
+from ..models import SceneTags
+
+# 固定中文 prompt —— 严格三行输出
+PROMPT = (
+    "你是专业的视频素材标注助手。这几张图是从【同一段视频】里按时间顺序抽取的画面帧，"
+    "请把它们当作一段连续素材来综合判断，不要分别描述每张图。\n"
+    "用具体、凝练的中文关键词描述这段素材，严格按以下三个维度输出：\n\n"
+    "【主体动作】画面里最重要的人/物，以及它在做什么。要具体：抓住可见的对象、姿态、动作、"
+    "数量。例：女孩望向窗外、男人独自抽烟、海浪拍打礁石、一群鸟掠过、空椅子。"
+    "如果确实是没有人物的纯空镜，就描述最主要的景物，不要写「无明显主体」这类空话。\n"
+    "【场景环境】地点 + 光线 + 时段，尽量具体。例：室内窗边逆光、黄昏海边、雨夜街头、"
+    "清晨树林、城市天台。不要写「时段感不明」「光线均匀」这类废话，拿不准就只写能确定的部分。\n"
+    "【氛围调性】只能从下面 12 个固定标签里挑 1-2 个最贴近的，用顿号分隔，禁止自创新词：\n"
+    "{moods}。\n\n"
+    "要求：每个维度只给关键词或短词组，不要写完整句子，不要解释，不要标点堆砌。\n"
+    "严格只输出下面三行，每行以对应标签加中文冒号开头：\n"
+    "主体动作：xxx\n"
+    "场景环境：xxx\n"
+    "氛围调性：xxx"
+).format(moods="、".join(config.MOOD_TAGS))
+
+
+def parse_scene_tags(text: str) -> SceneTags:
+    """从模型输出里抽取三维度。允许中/英文冒号、缺行。"""
+    tags = SceneTags(raw=(text or "").strip())
+    patterns = {
+        "subject_action": r"主体(?:与)?动作",
+        "scene_env": r"场景环境",
+        "mood": r"氛围调性",
+    }
+    for field_name, label in patterns.items():
+        m = re.search(rf"{label}\s*[：:]\s*(.+)", text or "")
+        if m:
+            setattr(tags, field_name, m.group(1).strip())
+    # 氛围只保留固定标签表里的词，过滤模型可能混入的杂质/自创词
+    if tags.mood:
+        picked = [t for t in config.MOOD_TAGS if t in tags.mood]
+        if picked:
+            tags.mood = "、".join(picked[:2])
+    return tags

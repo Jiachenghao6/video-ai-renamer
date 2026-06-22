@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 虚拟环境（用 requirements.txt 重建）
+.venv/
+venv/
+env/
+
+# 运行时数据（撤销历史、已处理清单等）
+history/
+
+# 本地设置 / API Key（实际存于 %APPDATA%\VideoAutoRenamer，以防万一也忽略）
+settings.json
+**/settings.json
+
+# 打包产物
+build/
+dist/
+*.spec
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,649 @@
+"""主窗口（macOS 玻璃态外壳）。"""
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QWidget, QMainWindow, QFrame, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
+    QLineEdit, QComboBox, QCheckBox, QSpinBox, QTableWidget, QTableWidgetItem,
+    QProgressBar, QFileDialog, QMessageBox, QHeaderView, QAbstractItemView, QSizeGrip,
+)
+
+from .. import config
+from ..settings import Settings
+from ..core import history as history_mod
+from ..core import renamer as renamer_mod
+from ..core.ledger import Ledger
+from ..core.scanner import scan_videos, display_name
+from ..engines import registry
+from ..models import Batch, RenameRecord
+from .worker import BatchWorker, ModelListWorker
+from .chrome import TitleBar
+from .theme import soft_shadow
+
+COL_ORIGINAL = 0
+COL_ARROW = 1
+COL_NEW = 2
+COL_STATUS = 3
+
+WINDOW_TITLE = "视频素材 AI 重命名工具"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(WINDOW_TITLE)
+        self.resize(1060, 700)
+        self.setWindowFlags(Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+        self._settings = Settings()
+        self._active_engine: str | None = None
+        self._folder: str = ""
+        self._paths: list[str] = []
+        self._worker: BatchWorker | None = None
+        self._current_batch: Batch | None = None
+        self._row_record: dict[int, RenameRecord] = {}
+        self._loading = False
+        self._ready = False  # 初始化期间不触发自动保存
+
+        # 文本框改动延迟写盘（防每次按键都写）
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(600)
+        self._save_timer.timeout.connect(self._autosave)
+
+        self._build_shell()
+        idx = self.engine_combo.findData(self._settings.engine)
+        if idx >= 0:
+            self.engine_combo.setCurrentIndex(idx)
+        self._on_engine_changed()
+        self._refresh_undo_button()
+        self._connect_autosave()
+        self._ready = True  # 此后任何设置改动都立即记录到磁盘
+
+    # --------------------------------------------------------------- 外壳
+    def _build_shell(self) -> None:
+        container = QWidget()
+        container.setAttribute(Qt.WA_TranslucentBackground)
+        self.setCentralWidget(container)
+        outer = QVBoxLayout(container)
+        outer.setContentsMargins(26, 22, 26, 30)  # 给极轻投影留出空间
+
+        surface = QFrame(objectName="Surface")
+        soft_shadow(surface)  # 极轻，几乎无感
+        outer.addWidget(surface)
+
+        glay = QVBoxLayout(surface)
+        glay.setContentsMargins(0, 0, 0, 0)
+        glay.setSpacing(0)
+        _icon = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets", "icon.ico")
+        glay.addWidget(TitleBar(self, WINDOW_TITLE, icon_path=_icon))
+
+        body = QWidget()
+        glay.addWidget(body, 1)
+        self._build_body(body)
+
+    # ------------------------------------------------------------------ UI
+    def _build_body(self, body: QWidget) -> None:
+        root = QVBoxLayout(body)
+        root.setContentsMargins(28, 6, 28, 22)
+        root.setSpacing(16)
+
+        # 文件夹行
+        frow = QHBoxLayout()
+        frow.setSpacing(12)
+        lbl_folder = QLabel("待处理文件夹", objectName="SectionLabel")
+        lbl_folder.setFixedWidth(72)
+        frow.addWidget(lbl_folder)
+        self.folder_edit = QLineEdit()
+        self.folder_edit.setReadOnly(True)
+        self.folder_edit.setPlaceholderText("选择，或把文件夹直接拖到窗口里")
+        frow.addWidget(self.folder_edit, 1)
+        self.choose_btn = QPushButton("选择…")
+        self.choose_btn.setCursor(Qt.PointingHandCursor)
+        self.choose_btn.clicked.connect(self._choose_folder)
+        frow.addWidget(self.choose_btn)
+        root.addLayout(frow)
+
+        # 选项行：引擎 / 模型 / 递归 / 跳过
+        opt = QHBoxLayout()
+        opt.setSpacing(8)
+        lbl_engine = QLabel("引擎", objectName="SectionLabel")
+        lbl_engine.setFixedWidth(72)
+        opt.addWidget(lbl_engine)
+        self.engine_combo = QComboBox()
+        for key, name in registry.available_engines().items():
+            self.engine_combo.addItem(name, userData=key)
+        self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+        opt.addWidget(self.engine_combo)
+
+        opt.addSpacing(10)
+        opt.addWidget(QLabel("模型", objectName="SectionLabel"))
+        self.model_combo = QComboBox()
+        self.model_combo.setEditable(True)
+        self.model_combo.setMinimumWidth(190)
+        opt.addWidget(self.model_combo)
+        self.refresh_btn = QPushButton("↻")
+        self.refresh_btn.setToolTip("拉取当前可用模型（云端查官方接口；本地列已下载模型）")
+        self.refresh_btn.setCursor(Qt.PointingHandCursor)
+        self.refresh_btn.setFixedWidth(34)
+        self.refresh_btn.clicked.connect(self._refresh_models)
+        opt.addWidget(self.refresh_btn)
+
+        opt.addSpacing(16)
+        self.recursive_cb = QCheckBox("包含子文件夹")
+        self.recursive_cb.setChecked(config.RECURSIVE_DEFAULT)
+        self.recursive_cb.toggled.connect(lambda _: self._load_folder_into_table())
+        opt.addWidget(self.recursive_cb)
+
+        self.skip_named_cb = QCheckBox("跳过已命名")
+        self.skip_named_cb.setChecked(config.SKIP_NAMED_DEFAULT)
+        opt.addWidget(self.skip_named_cb)
+        opt.addStretch(1)
+        root.addLayout(opt)
+
+        # 抽帧设置行
+        fr = QHBoxLayout()
+        fr.setSpacing(8)
+        lbl_frame = QLabel("抽帧", objectName="SectionLabel")
+        lbl_frame.setFixedWidth(72)
+        fr.addWidget(lbl_frame)
+        self.frame_mode_combo = QComboBox()
+        self.frame_mode_combo.addItem("智能选帧（剔除模糊/黑帧）", userData="smart")
+        self.frame_mode_combo.addItem("简单均匀抽帧", userData="simple")
+        self.frame_mode_combo.currentIndexChanged.connect(self._on_frame_mode_changed)
+        fr.addWidget(self.frame_mode_combo)
+
+        fr.addSpacing(10)
+        fr.addWidget(QLabel("帧数", objectName="SectionLabel"))
+        self.frame_count_spin = QSpinBox()
+        self.frame_count_spin.setRange(*config.FRAME_COUNT_RANGE)
+        self.frame_count_spin.setValue(self._settings.frame_count)
+        fr.addWidget(self.frame_count_spin)
+        self.frame_auto_cb = QCheckBox("按时长自动")
+        self.frame_auto_cb.setToolTip("按视频时长自动决定帧数：短片少抽、长片多抽")
+        self.frame_auto_cb.setChecked(self._settings.frame_auto)
+        self.frame_auto_cb.toggled.connect(self._on_frame_auto_changed)
+        fr.addWidget(self.frame_auto_cb)
+
+        fr.addSpacing(10)
+        self.cand_label = QLabel("候选", objectName="SectionLabel")
+        fr.addWidget(self.cand_label)
+        self.frame_cand_spin = QSpinBox()
+        self.frame_cand_spin.setRange(*config.FRAME_CANDIDATES_RANGE)
+        self.frame_cand_spin.setValue(self._settings.frame_candidates)
+        self.frame_cand_spin.setToolTip("智能模式下先抽多少张候选帧，从中挑最优")
+        fr.addWidget(self.frame_cand_spin)
+
+        fr.addSpacing(10)
+        fr.addWidget(QLabel("分辨率", objectName="SectionLabel"))
+        self.frame_width_spin = QSpinBox()
+        self.frame_width_spin.setRange(*config.FRAME_WIDTH_RANGE)
+        self.frame_width_spin.setSingleStep(128)
+        self.frame_width_spin.setValue(self._settings.frame_max_width)
+        self.frame_width_spin.setToolTip("帧的最大宽度（像素），越大越清晰但越慢")
+        fr.addWidget(self.frame_width_spin)
+
+        fr.addSpacing(10)
+        fr.addWidget(QLabel("速率", objectName="SectionLabel"))
+        self.rpm_spin = QSpinBox()
+        self.rpm_spin.setRange(*config.RPM_RANGE)
+        self.rpm_spin.setValue(self._settings.rpm)
+        self.rpm_spin.setSpecialValueText("不限")  # 0 显示「不限」
+        self.rpm_spin.setSuffix(" /分")
+        self.rpm_spin.setToolTip("每分钟最多请求数，防止触发云端限流（如 Gemini 免费层约 15，设 14 较稳）。0=不限")
+        fr.addWidget(self.rpm_spin)
+        fr.addStretch(1)
+        root.addLayout(fr)
+
+        # 应用保存的抽帧模式并联动候选可用性
+        mi = self.frame_mode_combo.findData(self._settings.frame_mode)
+        if mi >= 0:
+            self.frame_mode_combo.setCurrentIndex(mi)
+        self._on_frame_mode_changed()
+        self._on_frame_auto_changed()
+
+        # API 行（仅云端引擎显示）
+        self.api_container = QWidget()
+        api = QHBoxLayout(self.api_container)
+        api.setContentsMargins(0, 0, 0, 0)
+        api.setSpacing(8)
+        lbl_key = QLabel("API Key", objectName="SectionLabel")
+        lbl_key.setFixedWidth(72)
+        api.addWidget(lbl_key)
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.Password)
+        self.key_edit.setPlaceholderText("粘贴所选服务的 API Key（仅本机保存）")
+        api.addWidget(self.key_edit, 1)
+        self.show_key_cb = QCheckBox("显示")
+        self.show_key_cb.toggled.connect(
+            lambda on: self.key_edit.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password)
+        )
+        api.addWidget(self.show_key_cb)
+        self.baseurl_label = QLabel("接口地址", objectName="SectionLabel")
+        api.addWidget(self.baseurl_label)
+        self.baseurl_edit = QLineEdit()
+        self.baseurl_edit.setPlaceholderText("https://.../v1")
+        self.baseurl_edit.setMinimumWidth(220)
+        api.addWidget(self.baseurl_edit, 1)
+        root.addWidget(self.api_container)
+
+        # 发丝分隔线
+        divider = QFrame(objectName="Divider")
+        divider.setFixedHeight(1)
+        root.addWidget(divider)
+
+        # === 结果表格 ===
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["原名 / 相对路径", "", "新名（可双击修改）", "状态"])
+        self.table.setAlternatingRowColors(False)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(False)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(COL_ORIGINAL, QHeaderView.Stretch)
+        header.setSectionResizeMode(COL_ARROW, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(COL_NEW, QHeaderView.Stretch)
+        header.setSectionResizeMode(COL_STATUS, QHeaderView.ResizeToContents)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.table.itemChanged.connect(self._on_item_changed)
+        root.addWidget(self.table, 1)
+
+        # === 进度 ===
+        prog_row = QHBoxLayout()
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setValue(0)
+        prog_row.addWidget(self.progress, 1)
+        self.progress_label = QLabel("就绪", objectName="SectionLabel")
+        prog_row.addWidget(self.progress_label)
+        root.addLayout(prog_row)
+
+        # === 底部按钮 + 调整大小手柄 ===
+        btn_row = QHBoxLayout()
+        self.start_btn = QPushButton("开始处理", objectName="PrimaryBtn")
+        self.start_btn.setCursor(Qt.PointingHandCursor)
+        self.start_btn.clicked.connect(self._start)
+        self.start_btn.setEnabled(False)
+        btn_row.addWidget(self.start_btn)
+        self.undo_btn = QPushButton("撤销上一批")
+        self.undo_btn.setCursor(Qt.PointingHandCursor)
+        self.undo_btn.clicked.connect(self._undo)
+        btn_row.addWidget(self.undo_btn)
+        btn_row.addStretch(1)
+        grip = QSizeGrip(self)
+        btn_row.addWidget(grip, 0, Qt.AlignBottom | Qt.AlignRight)
+        root.addLayout(btn_row)
+
+    # ------------------------------------------------------------ 抽帧设置
+    def _on_frame_mode_changed(self, *_args) -> None:
+        smart = self.frame_mode_combo.currentData() == "smart"
+        # 候选数只在智能模式有意义
+        self.cand_label.setEnabled(smart)
+        self.frame_cand_spin.setEnabled(smart)
+
+    def _on_frame_auto_changed(self, *_args) -> None:
+        # 自动决定帧数时，禁用手动帧数输入
+        self.frame_count_spin.setEnabled(not self.frame_auto_cb.isChecked())
+
+    def _frame_opts(self) -> dict:
+        return {
+            "mode": self.frame_mode_combo.currentData(),
+            "count": self.frame_count_spin.value(),
+            "candidates": self.frame_cand_spin.value(),
+            "max_width": self.frame_width_spin.value(),
+            "auto": self.frame_auto_cb.isChecked(),
+        }
+
+    # ----------------------------------------------------- 引擎/模型联动
+    def _current_engine_key(self) -> str:
+        return self.engine_combo.currentData() or config.ENGINE
+
+    def _capture(self, engine_key: str | None) -> None:
+        if not engine_key:
+            return
+        spec = registry.engine_spec(engine_key)
+        self._settings.models[engine_key] = self.model_combo.currentText().strip()
+        if spec.get("needs_key"):
+            self._settings.api_keys[engine_key] = self.key_edit.text().strip()
+        if spec.get("needs_base_url"):
+            self._settings.custom_base_url = self.baseurl_edit.text().strip()
+
+    def _on_engine_changed(self, *_args) -> None:
+        key = self._current_engine_key()
+        if self._active_engine and self._active_engine != key:
+            self._capture(self._active_engine)
+        self._active_engine = key
+        spec = registry.engine_spec(key)
+
+        models = spec.get("models") or []
+        default_model = config.OLLAMA_MODEL if spec["kind"] == "ollama" else (models[0] if models else "")
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        self.model_combo.addItems(models)
+        self.model_combo.setCurrentText(self._settings.model_for(key, default_model))
+        self.model_combo.blockSignals(False)
+
+        needs_key = spec.get("needs_key", False)
+        self.api_container.setVisible(needs_key)
+        if needs_key:
+            self.key_edit.setText(self._settings.key_for(key))
+        needs_base = spec.get("needs_base_url", False)
+        self.baseurl_label.setVisible(needs_base)
+        self.baseurl_edit.setVisible(needs_base)
+        if needs_base:
+            self.baseurl_edit.setText(self._settings.custom_base_url or spec.get("base_url", ""))
+
+    # ----------------------------------------------------- 刷新模型列表
+    def _refresh_models(self) -> None:
+        key = self._current_engine_key()
+        spec = registry.engine_spec(key)
+        api_key = self.key_edit.text().strip() if spec.get("needs_key") else ""
+        base_url = self.baseurl_edit.text().strip() if spec.get("needs_base_url") else ""
+        if spec.get("needs_key") and not api_key:
+            QMessageBox.warning(self, "缺少 API Key", f"{spec['name']} 需要先填写 API Key 才能拉取模型列表。")
+            return
+        if spec.get("needs_base_url") and not base_url:
+            QMessageBox.warning(self, "缺少接口地址", "自定义端点需要先填写接口地址。")
+            return
+        self.refresh_btn.setEnabled(False)
+        self.progress_label.setText("正在拉取模型列表…")
+        self._model_worker = ModelListWorker(key, api_key=api_key, base_url=base_url)
+        self._model_worker.done.connect(self._on_models_fetched)
+        self._model_worker.failed.connect(self._on_models_failed)
+        self._model_worker.start()
+
+    def _on_models_fetched(self, models: list) -> None:
+        self.refresh_btn.setEnabled(True)
+        if not models:
+            self.progress_label.setText("未获取到模型")
+            return
+        current = self.model_combo.currentText().strip()
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        self.model_combo.addItems(models)
+        self.model_combo.setCurrentText(current if current else models[0])
+        self.model_combo.blockSignals(False)
+        self.progress_label.setText(f"已更新模型列表（{len(models)} 个）")
+
+    def _on_models_failed(self, message: str) -> None:
+        self.refresh_btn.setEnabled(True)
+        self.progress_label.setText("拉取模型失败")
+        QMessageBox.warning(self, "拉取模型列表失败", message)
+
+    def _persist_settings(self) -> None:
+        key = self._current_engine_key()
+        self._capture(key)
+        self._settings.engine = key
+        self._settings.frame_mode = self.frame_mode_combo.currentData()
+        self._settings.frame_count = self.frame_count_spin.value()
+        self._settings.frame_candidates = self.frame_cand_spin.value()
+        self._settings.frame_max_width = self.frame_width_spin.value()
+        self._settings.frame_auto = self.frame_auto_cb.isChecked()
+        self._settings.rpm = self.rpm_spin.value()
+        self._settings.save()
+
+    # ----------------------------------------------------- 改即存（自动保存）
+    def _connect_autosave(self) -> None:
+        """把所有设置控件的改动接到自动保存：离散控件即时存，文本框防抖后存。"""
+        # 离散控件：改动即存
+        self.engine_combo.currentIndexChanged.connect(self._autosave)
+        self.model_combo.currentTextChanged.connect(self._autosave)
+        self.frame_mode_combo.currentIndexChanged.connect(self._autosave)
+        self.frame_count_spin.valueChanged.connect(self._autosave)
+        self.frame_cand_spin.valueChanged.connect(self._autosave)
+        self.frame_width_spin.valueChanged.connect(self._autosave)
+        self.rpm_spin.valueChanged.connect(self._autosave)
+        self.recursive_cb.toggled.connect(self._autosave)
+        self.skip_named_cb.toggled.connect(self._autosave)
+        self.frame_auto_cb.toggled.connect(self._autosave)
+        # 文本框（API Key / 接口地址）：防抖写盘，避免每次按键都写
+        self.key_edit.textChanged.connect(self._schedule_save)
+        self.baseurl_edit.textChanged.connect(self._schedule_save)
+
+    def _autosave(self, *_args) -> None:
+        if self._ready:
+            self._persist_settings()
+
+    def _schedule_save(self, *_args) -> None:
+        if self._ready:
+            self._save_timer.start()
+
+    def closeEvent(self, event):  # noqa: N802
+        self._save_timer.stop()
+        self._persist_settings()
+        super().closeEvent(event)
+
+    # ------------------------------------------------------------ 拖拽支持
+    def dragEnterEvent(self, event):  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):  # noqa: N802
+        for url in event.mimeData().urls():
+            p = url.toLocalFile()
+            if not p:
+                continue
+            folder = p if os.path.isdir(p) else os.path.dirname(p)
+            if os.path.isdir(folder):
+                self._set_folder(folder)
+                break
+        event.acceptProposedAction()
+
+    # -------------------------------------------------------------- 文件夹
+    def _choose_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "选择待处理文件夹", self._folder or "")
+        if folder:
+            self._set_folder(folder)
+
+    def _set_folder(self, folder: str) -> None:
+        self._folder = folder
+        self.folder_edit.setText(folder)
+        self._load_folder_into_table()
+
+    def _load_folder_into_table(self) -> None:
+        if not self._folder:
+            return
+        self._current_batch = None
+        self._row_record = {}
+        recursive = self.recursive_cb.isChecked()
+        self._paths = scan_videos(self._folder, recursive=recursive)
+        ledger = Ledger()
+
+        self._loading = True
+        self.table.setRowCount(0)
+        named_count = 0
+        for path in self._paths:
+            processed = ledger.is_processed(path)
+            if processed:
+                named_count += 1
+            self._append_row(display_name(path, self._folder), "",
+                             "已命名" if processed else "未命名", dim=processed)
+        self._loading = False
+
+        self.start_btn.setEnabled(len(self._paths) > 0)
+        self.progress.setValue(0)
+        if self._paths:
+            self.progress_label.setText(
+                f"共 {len(self._paths)} 个 · 已命名 {named_count} · 未命名 {len(self._paths) - named_count}"
+            )
+        else:
+            self.progress_label.setText("该文件夹没有视频")
+
+    def _append_row(self, original: str, new_name: str, status: str, dim: bool = False) -> int:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+
+        item_o = QTableWidgetItem(original)
+        item_o.setFlags(item_o.flags() & ~Qt.ItemIsEditable)
+        self.table.setItem(row, COL_ORIGINAL, item_o)
+
+        item_a = QTableWidgetItem("→")
+        item_a.setTextAlignment(Qt.AlignCenter)
+        item_a.setFlags(item_a.flags() & ~Qt.ItemIsEditable)
+        item_a.setForeground(QColor("#C0C0C4"))
+        self.table.setItem(row, COL_ARROW, item_a)
+
+        item_n = QTableWidgetItem(new_name)
+        item_n.setFlags(item_n.flags() & ~Qt.ItemIsEditable)
+        self.table.setItem(row, COL_NEW, item_n)
+
+        item_s = QTableWidgetItem(status)
+        item_s.setFlags(item_s.flags() & ~Qt.ItemIsEditable)
+        self.table.setItem(row, COL_STATUS, item_s)
+
+        if dim:
+            gray = QColor(150, 150, 150)
+            for col in (COL_ORIGINAL, COL_STATUS):
+                self.table.item(row, col).setForeground(gray)
+        return row
+
+    # ---------------------------------------------------------------- 处理
+    def _start(self) -> None:
+        if not self._folder:
+            return
+        key = self._current_engine_key()
+        spec = registry.engine_spec(key)
+        model = self.model_combo.currentText().strip()
+        api_key = self.key_edit.text().strip()
+        base_url = self.baseurl_edit.text().strip() if spec.get("needs_base_url") else ""
+
+        if spec.get("needs_key") and not api_key:
+            QMessageBox.warning(self, "缺少 API Key", f"{spec['name']} 需要先填写 API Key。")
+            return
+        if spec.get("needs_base_url") and not base_url:
+            QMessageBox.warning(self, "缺少接口地址", "自定义端点需要填写接口地址（base_url）。")
+            return
+
+        self._persist_settings()
+        self._set_busy(True)
+        self._load_folder_into_table()
+        total = self.table.rowCount()
+        if total == 0:
+            self._set_busy(False)
+            return
+        self.progress.setMaximum(total)
+        self.progress.setValue(0)
+        self.progress_label.setText(f"准备中… 共 {total} 个")
+
+        self._worker = BatchWorker(
+            self._folder, key, model,
+            self.recursive_cb.isChecked(), self.skip_named_cb.isChecked(),
+            api_key=api_key, base_url=base_url,
+            frame_opts=self._frame_opts(), rpm=self.rpm_spin.value(),
+        )
+        self._worker.progress.connect(self._on_progress)
+        self._worker.finished_ok.connect(self._on_finished)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.start()
+
+    def _on_progress(self, done: int, total: int, record: RenameRecord) -> None:
+        row = done - 1
+        self._row_record[row] = record
+        self._loading = True
+        if record.skipped:
+            self._set_cell(row, COL_STATUS, "已命名·跳过")
+        elif record.error:
+            self._set_cell(row, COL_NEW, "")
+            self._set_cell(row, COL_STATUS, f"失败：{record.error}")
+        else:
+            self._set_cell(row, COL_NEW, record.new_name)
+            self._set_cell(row, COL_STATUS, "完成")
+            item = self.table.item(row, COL_NEW)
+            item.setFlags(item.flags() | Qt.ItemIsEditable)
+        self._loading = False
+        self.progress.setValue(done)
+        self.progress_label.setText(f"第 {done} / 共 {total}")
+
+    def _on_finished(self, batch: Batch) -> None:
+        self._current_batch = batch
+        self._set_busy(False)
+        ok = sum(1 for r in batch.records if not r.error and not r.skipped and r.new_path != r.original_path)
+        skipped = sum(1 for r in batch.records if r.skipped)
+        fail = sum(1 for r in batch.records if r.error)
+        self.progress_label.setText(f"完成 · 成功 {ok} · 跳过 {skipped} · 失败 {fail}")
+        self._refresh_undo_button()
+
+    def _on_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self.progress_label.setText("处理出错")
+        QMessageBox.critical(self, "处理失败", message)
+
+    def _set_busy(self, busy: bool) -> None:
+        self.start_btn.setEnabled(not busy and self.table.rowCount() > 0)
+        self.choose_btn.setEnabled(not busy)
+        self.engine_combo.setEnabled(not busy)
+        self.model_combo.setEnabled(not busy)
+        self.refresh_btn.setEnabled(not busy)
+        self.recursive_cb.setEnabled(not busy)
+        self.skip_named_cb.setEnabled(not busy)
+        self.api_container.setEnabled(not busy)
+        self.frame_mode_combo.setEnabled(not busy)
+        self.frame_count_spin.setEnabled(not busy)
+        self.frame_width_spin.setEnabled(not busy)
+        self.frame_cand_spin.setEnabled(not busy and self.frame_mode_combo.currentData() == "smart")
+        self.cand_label.setEnabled(not busy and self.frame_mode_combo.currentData() == "smart")
+        self.frame_auto_cb.setEnabled(not busy)
+        self.frame_count_spin.setEnabled(not busy and not self.frame_auto_cb.isChecked())
+        self.rpm_spin.setEnabled(not busy)
+        self.undo_btn.setEnabled(not busy and history_mod.has_undoable_batch())
+
+    def _set_cell(self, row: int, col: int, text: str) -> None:
+        item = self.table.item(row, col)
+        if item is not None:
+            item.setText(text)
+
+    # ------------------------------------------------------ 手动修改新名
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._loading or item.column() != COL_NEW:
+            return
+        row = item.row()
+        rec = self._row_record.get(row)
+        if rec is None or rec.error or rec.skipped:
+            return
+        desired = item.text().strip()
+        if not desired or desired == rec.new_name:
+            return
+        stem = os.path.splitext(desired)[0]
+        try:
+            new_path, new_name = renamer_mod.rename_file(rec.new_path, stem)
+        except OSError as e:
+            QMessageBox.warning(self, "改名失败", str(e))
+            self._loading = True
+            item.setText(rec.new_name)
+            self._loading = False
+            return
+        rec.new_path, rec.new_name = new_path, new_name
+        if new_name != desired:
+            self._loading = True
+            item.setText(new_name)
+            self._loading = False
+        if self._current_batch is not None:
+            history_mod.save_batch(self._current_batch)
+
+    # ---------------------------------------------------------------- 撤销
+    def _undo(self) -> None:
+        if not history_mod.has_undoable_batch():
+            QMessageBox.information(self, "撤销", "没有可撤销的批次。")
+            return
+        confirm = QMessageBox.question(
+            self, "撤销上一批",
+            "确定要把最近一批重命名还原回原名吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+        ok, fail, errors = history_mod.undo_latest_batch()
+        msg = f"已还原 {ok} 个文件。"
+        if fail:
+            msg += f"\n{fail} 个失败：\n" + "\n".join(errors[:10])
+        QMessageBox.information(self, "撤销完成", msg)
+        if self._folder:
+            self._load_folder_into_table()
+        self._refresh_undo_button()
+
+    def _refresh_undo_button(self) -> None:
+        self.undo_btn.setEnabled(history_mod.has_undoable_batch())

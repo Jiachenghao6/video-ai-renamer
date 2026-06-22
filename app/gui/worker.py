@@ -1,0 +1,75 @@
+"""后台批处理线程：在 QThread 里跑 processor.run_batch，通过信号回传进度，避免阻塞 UI。"""
+from __future__ import annotations
+
+from PySide6.QtCore import QThread, Signal
+
+from ..core import processor
+from ..engines import registry
+from ..models import Batch, RenameRecord
+
+
+class ModelListWorker(QThread):
+    """后台拉取模型列表，避免网络请求阻塞 UI。"""
+    done = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, engine_key: str, api_key: str = "", base_url: str = "", parent=None):
+        super().__init__(parent)
+        self._engine_key = engine_key
+        self._api_key = api_key
+        self._base_url = base_url
+
+    def run(self) -> None:
+        try:
+            models = registry.list_models(self._engine_key, api_key=self._api_key, base_url=self._base_url)
+            self.done.emit(models)
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
+
+
+class BatchWorker(QThread):
+    # (已完成数, 总数, 当前记录)
+    progress = Signal(int, int, RenameRecord)
+    # 整批完成: 传回 Batch
+    finished_ok = Signal(Batch)
+    # 出错（如 Ollama 未启动 / 模型缺失）: 错误信息
+    failed = Signal(str)
+
+    def __init__(self, folder: str, engine_key: str, model: str,
+                 recursive: bool, skip_named: bool,
+                 api_key: str = "", base_url: str = "",
+                 frame_opts: dict | None = None, rpm: int = 0, parent=None):
+        super().__init__(parent)
+        self._folder = folder
+        self._engine_key = engine_key
+        self._model = model
+        self._recursive = recursive
+        self._skip_named = skip_named
+        self._api_key = api_key
+        self._base_url = base_url
+        self._frame_opts = frame_opts or {}
+        self._rpm = rpm
+        self._stop = False
+
+    def request_stop(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:  # 在子线程执行
+        try:
+            engine = registry.get_engine(
+                self._engine_key, model=self._model,
+                api_key=self._api_key, base_url=self._base_url,
+            )
+            batch = processor.run_batch(
+                self._folder,
+                engine,
+                recursive=self._recursive,
+                skip_named=self._skip_named,
+                frame_opts=self._frame_opts,
+                rpm=self._rpm,
+                progress_cb=lambda done, total, rec: self.progress.emit(done, total, rec),
+                should_stop=lambda: self._stop,
+            )
+            self.finished_ok.emit(batch)
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
