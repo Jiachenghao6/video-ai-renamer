@@ -23,6 +23,25 @@ def _settings_dir() -> str:
 
 SETTINGS_PATH = os.path.join(_settings_dir(), "settings.json")
 
+# 本人参考照片目录（在用户目录、项目之外，绝不进 git）
+REFERENCE_DIR = os.path.join(_settings_dir(), "reference")
+_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+
+
+def reference_dir() -> str:
+    os.makedirs(REFERENCE_DIR, exist_ok=True)
+    return REFERENCE_DIR
+
+
+def list_reference_photos() -> list[str]:
+    """返回参考照片完整路径列表。"""
+    d = REFERENCE_DIR
+    if not os.path.isdir(d):
+        return []
+    out = [os.path.join(d, n) for n in sorted(os.listdir(d))
+           if n.lower().endswith(_IMG_EXTS)]
+    return out
+
 
 class Settings:
     def __init__(self, path: str | None = None):
@@ -38,6 +57,9 @@ class Settings:
         self.frame_max_width: int = config.FRAME_MAX_WIDTH
         self.frame_auto: bool = config.FRAME_AUTO_DEFAULT
         self.rpm: int = config.RPM_DEFAULT
+        # 本人识别
+        self.flag_self: bool = False
+        self.self_tag: str = "hjc"
         self.load()
 
     def load(self) -> None:
@@ -56,6 +78,8 @@ class Settings:
         self.frame_max_width = int(d.get("frame_max_width", self.frame_max_width))
         self.frame_auto = bool(d.get("frame_auto", self.frame_auto))
         self.rpm = int(d.get("rpm", self.rpm))
+        self.flag_self = bool(d.get("flag_self", self.flag_self))
+        self.self_tag = d.get("self_tag", self.self_tag)
 
     def save(self) -> None:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -70,6 +94,8 @@ class Settings:
             "frame_max_width": self.frame_max_width,
             "frame_auto": self.frame_auto,
             "rpm": self.rpm,
+            "flag_self": self.flag_self,
+            "self_tag": self.self_tag,
         }
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)

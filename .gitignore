@@ -16,6 +16,11 @@ history/
 settings.json
 **/settings.json
 
+# 本人参考照片等个人隐私数据（实际存于 %APPDATA%\VideoAutoRenamer\reference，双保险）
+reference/
+myfaces/
+*.personal.*
+
 # 打包产物
 build/
 dist/

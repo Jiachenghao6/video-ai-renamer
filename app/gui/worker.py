@@ -38,7 +38,8 @@ class BatchWorker(QThread):
     def __init__(self, folder: str, engine_key: str, model: str,
                  recursive: bool, skip_named: bool,
                  api_key: str = "", base_url: str = "",
-                 frame_opts: dict | None = None, rpm: int = 0, parent=None):
+                 frame_opts: dict | None = None, rpm: int = 0,
+                 reference: list[bytes] | None = None, self_tag: str = "", parent=None):
         super().__init__(parent)
         self._folder = folder
         self._engine_key = engine_key
@@ -49,6 +50,8 @@ class BatchWorker(QThread):
         self._base_url = base_url
         self._frame_opts = frame_opts or {}
         self._rpm = rpm
+        self._reference = reference or []
+        self._self_tag = self_tag
         self._stop = False
 
     def request_stop(self) -> None:
@@ -67,6 +70,8 @@ class BatchWorker(QThread):
                 skip_named=self._skip_named,
                 frame_opts=self._frame_opts,
                 rpm=self._rpm,
+                reference=self._reference,
+                self_tag=self._self_tag,
                 progress_cb=lambda done, total, rec: self.progress.emit(done, total, rec),
                 should_stop=lambda: self._stop,
             )

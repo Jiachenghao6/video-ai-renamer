@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
@@ -12,9 +13,10 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config
-from ..settings import Settings
+from ..settings import Settings, reference_dir, list_reference_photos
 from ..core import history as history_mod
 from ..core import renamer as renamer_mod
+from ..core import frames as frames_mod
 from ..core.ledger import Ledger
 from ..core.scanner import scan_videos, display_name
 from ..engines import registry
@@ -206,6 +208,34 @@ class MainWindow(QMainWindow):
         self._on_frame_mode_changed()
         self._on_frame_auto_changed()
 
+        # 本人识别行
+        pr = QHBoxLayout()
+        pr.setSpacing(8)
+        lbl_self = QLabel("本人识别", objectName="SectionLabel")
+        lbl_self.setFixedWidth(72)
+        pr.addWidget(lbl_self)
+        self.flag_self_cb = QCheckBox("识别到本人时标注")
+        self.flag_self_cb.setToolTip("用你的参考照片比对画面人物，疑似本人则在文件名加标记")
+        self.flag_self_cb.setChecked(self._settings.flag_self)
+        pr.addWidget(self.flag_self_cb)
+        pr.addSpacing(10)
+        pr.addWidget(QLabel("标记名", objectName="SectionLabel"))
+        self.self_tag_edit = QLineEdit()
+        self.self_tag_edit.setText(self._settings.self_tag)
+        self.self_tag_edit.setMaximumWidth(90)
+        pr.addWidget(self.self_tag_edit)
+        pr.addSpacing(10)
+        self.add_photos_btn = QPushButton("本人照片…")
+        self.add_photos_btn.setCursor(Qt.PointingHandCursor)
+        self.add_photos_btn.clicked.connect(self._add_photos)
+        pr.addWidget(self.add_photos_btn)
+        self.photos_label = QLabel("", objectName="SectionLabel")
+        self.photos_label.setToolTip("照片保存在本机用户目录，绝不上传 git")
+        pr.addWidget(self.photos_label)
+        pr.addStretch(1)
+        root.addLayout(pr)
+        self._update_photos_label()
+
         # API 行（仅云端引擎显示）
         self.api_container = QWidget()
         api = QHBoxLayout(self.api_container)
@@ -298,6 +328,39 @@ class MainWindow(QMainWindow):
             "auto": self.frame_auto_cb.isChecked(),
         }
 
+    # ------------------------------------------------------------ 本人识别
+    def _add_photos(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "选择本人照片（可多选）", "",
+            "图片 (*.jpg *.jpeg *.png *.webp *.bmp)",
+        )
+        if not files:
+            return
+        dst = reference_dir()
+        copied = 0
+        for f in files:
+            try:
+                shutil.copy2(f, os.path.join(dst, os.path.basename(f)))
+                copied += 1
+            except OSError:
+                pass
+        self._update_photos_label()
+        if copied and not self.flag_self_cb.isChecked():
+            self.flag_self_cb.setChecked(True)  # 加了照片自动开启标注
+
+    def _update_photos_label(self) -> None:
+        n = len(list_reference_photos())
+        self.photos_label.setText(f"已添加 {n} 张" if n else "未添加照片")
+
+    def _load_reference_bytes(self) -> list[bytes]:
+        """加载本人参考照片为 JPEG 字节（最多 3 张，控制 token）。"""
+        out = []
+        for p in list_reference_photos()[:3]:
+            b = frames_mod.encode_image_file(p, self.frame_width_spin.value())
+            if b:
+                out.append(b)
+        return out
+
     # ----------------------------------------------------- 引擎/模型联动
     def _current_engine_key(self) -> str:
         return self.engine_combo.currentData() or config.ENGINE
@@ -384,6 +447,8 @@ class MainWindow(QMainWindow):
         self._settings.frame_max_width = self.frame_width_spin.value()
         self._settings.frame_auto = self.frame_auto_cb.isChecked()
         self._settings.rpm = self.rpm_spin.value()
+        self._settings.flag_self = self.flag_self_cb.isChecked()
+        self._settings.self_tag = self.self_tag_edit.text().strip()
         self._settings.save()
 
     # ----------------------------------------------------- 改即存（自动保存）
@@ -400,9 +465,11 @@ class MainWindow(QMainWindow):
         self.recursive_cb.toggled.connect(self._autosave)
         self.skip_named_cb.toggled.connect(self._autosave)
         self.frame_auto_cb.toggled.connect(self._autosave)
-        # 文本框（API Key / 接口地址）：防抖写盘，避免每次按键都写
+        self.flag_self_cb.toggled.connect(self._autosave)
+        # 文本框（API Key / 接口地址 / 标记名）：防抖写盘，避免每次按键都写
         self.key_edit.textChanged.connect(self._schedule_save)
         self.baseurl_edit.textChanged.connect(self._schedule_save)
+        self.self_tag_edit.textChanged.connect(self._schedule_save)
 
     def _autosave(self, *_args) -> None:
         if self._ready:
@@ -518,6 +585,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "缺少接口地址", "自定义端点需要填写接口地址（base_url）。")
             return
 
+        # 本人识别：加载参考照片
+        reference: list[bytes] = []
+        self_tag = ""
+        if self.flag_self_cb.isChecked():
+            self_tag = self.self_tag_edit.text().strip()
+            reference = self._load_reference_bytes()
+            if not reference:
+                QMessageBox.information(self, "本人识别", "已开启「识别到本人时标注」，但还没添加本人照片。\n本次将不进行本人比对。")
+
         self._persist_settings()
         self._set_busy(True)
         self._load_folder_into_table()
@@ -534,6 +610,7 @@ class MainWindow(QMainWindow):
             self.recursive_cb.isChecked(), self.skip_named_cb.isChecked(),
             api_key=api_key, base_url=base_url,
             frame_opts=self._frame_opts(), rpm=self.rpm_spin.value(),
+            reference=reference, self_tag=self_tag,
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_ok.connect(self._on_finished)
@@ -551,7 +628,10 @@ class MainWindow(QMainWindow):
             self._set_cell(row, COL_STATUS, f"失败：{record.error}")
         else:
             self._set_cell(row, COL_NEW, record.new_name)
-            self._set_cell(row, COL_STATUS, "完成")
+            is_self = getattr(record.tags, "is_self", False)
+            self._set_cell(row, COL_STATUS, "完成 · 本人⚠" if is_self else "完成")
+            if is_self:  # 命中本人：状态标橙色提醒
+                self.table.item(row, COL_STATUS).setForeground(QColor("#BA7517"))
             item = self.table.item(row, COL_NEW)
             item.setFlags(item.flags() | Qt.ItemIsEditable)
         self._loading = False
@@ -589,6 +669,9 @@ class MainWindow(QMainWindow):
         self.frame_auto_cb.setEnabled(not busy)
         self.frame_count_spin.setEnabled(not busy and not self.frame_auto_cb.isChecked())
         self.rpm_spin.setEnabled(not busy)
+        self.flag_self_cb.setEnabled(not busy)
+        self.self_tag_edit.setEnabled(not busy)
+        self.add_photos_btn.setEnabled(not busy)
         self.undo_btn.setEnabled(not busy and history_mod.has_undoable_batch())
 
     def _set_cell(self, row: int, col: int, text: str) -> None:

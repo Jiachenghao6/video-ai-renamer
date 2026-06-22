@@ -41,6 +41,9 @@ Built for emotional/B-roll footage libraries where you later search by content.
 - **Adaptive frame count** — optionally scale frame count to clip duration.
 - **Recursive** subfolder processing; renames in place.
 - **Already-named tracking** — skips files already in the naming format or in the processed ledger.
+- **Flag yourself** — optionally add reference photos of yourself; clips where you appear get a
+  tag (e.g. `_hjc`) so you can spot/filter them. Photos stay in `%APPDATA%`, never committed.
+  (VLM-based matching is approximate — good for a heads-up, not access control.)
 - **One-click undo** of the last batch (keeps the last 10 batches).
 - **Rate limiting (RPM)** + **automatic retry** with exponential backoff (honors `Retry-After`) so
   cloud free tiers don't get rate-limited.
@@ -91,8 +94,10 @@ python -m scripts.smoke_test "D:\footage\inbox" --engine gemini --model gemini-3
 | Kimi (Moonshot) | Good Chinese |
 | Custom OpenAI-compatible | Paste any base URL (Doubao / MiniMax / …) |
 
-> ⚠️ Cloud engines upload the extracted frames to the provider. API keys are stored in plaintext
-> at `%APPDATA%\VideoAutoRenamer\settings.json` (your machine only). Use local Ollama if that matters.
+> ⚠️ Cloud engines upload the extracted frames (and, if "flag yourself" is on, your reference photos)
+> to the provider. API keys live in plaintext at `%APPDATA%\VideoAutoRenamer\settings.json`; reference
+> photos live in `%APPDATA%\VideoAutoRenamer\reference\`. All of it stays on your machine and is
+> git-ignored — never committed. Use local Ollama if you want zero upload.
 
 ### Architecture / extending
 
@@ -137,6 +142,8 @@ YYYY-MM-DD_HHMM_主体动作_场景环境_氛围调性.mp4
 - **抽帧数按时长自动** —— 短片少抽、长片多抽（可选）。
 - **递归**处理子文件夹，就地重命名。
 - **已命名追踪** —— 跳过已是命名格式、或已处理过的文件。
+- **本人识别** —— 可添加本人参考照片；识别到你出现的片段会在文件名加标记（如 `_hjc`），方便挑出/筛选。
+  照片只存 `%APPDATA%`、**绝不进 git**。（基于视觉模型的比对是近似的，适合提醒、不适合当门禁。）
 - **一键撤销**上一批（保留最近 10 批）。
 - **速率限制（RPM）** + **自动重试**（指数退避，尊重 `Retry-After`），云端免费层不易被限流。
 - **设置改即存** —— 引擎、模型、API Key、各参数一改动就保存。
@@ -186,8 +193,10 @@ python -m scripts.smoke_test "D:\素材\待处理" --engine gemini --model gemin
 | Kimi（Moonshot） | 中文好 |
 | 自定义 OpenAI 兼容 | 填任意 base URL（豆包 / MiniMax …） |
 
-> ⚠️ 云端引擎会把抽出的画面帧上传给服务商。API Key 以明文存于
-> `%APPDATA%\VideoAutoRenamer\settings.json`（仅本机）。介意请用本地 Ollama。
+> ⚠️ 云端引擎会把抽出的画面帧（若开启「本人识别」，还包括你的参考照片）上传给服务商。
+> API Key 明文存于 `%APPDATA%\VideoAutoRenamer\settings.json`，参考照片存于
+> `%APPDATA%\VideoAutoRenamer\reference\`。这些都只在本机、且已被 git 忽略，**绝不进仓库**。
+> 想零上传就用本地 Ollama。
 
 ### 架构 / 扩展
 

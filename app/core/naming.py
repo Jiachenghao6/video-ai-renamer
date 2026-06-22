@@ -37,8 +37,11 @@ def clean_field(text: str) -> str:
     return text.strip("_")
 
 
-def build_stem(timestamp: str, tags: SceneTags) -> str:
-    """生成文件名主体（不含扩展名），并控制总长不超过上限。"""
+def build_stem(timestamp: str, tags: SceneTags, extra_tag: str = "") -> str:
+    """生成文件名主体（不含扩展名），并控制总长不超过上限。
+
+    extra_tag：可选的附加标记（如本人标记 hjc），会放在末尾。
+    """
     parts = [clean_field(tags.subject_action), clean_field(tags.scene_env), clean_field(tags.mood)]
     parts = [p for p in parts if p]
     desc = "_".join(parts)
@@ -46,12 +49,12 @@ def build_stem(timestamp: str, tags: SceneTags) -> str:
     if not desc:
         desc = "未识别"
 
-    stem = f"{timestamp}_{desc}"
-    if len(stem) > config.MAX_FILENAME_LENGTH:
-        # 保留时间前缀完整，截断描述部分
-        keep = config.MAX_FILENAME_LENGTH - len(timestamp) - 1
-        if keep < 1:
-            stem = timestamp[: config.MAX_FILENAME_LENGTH]
-        else:
-            stem = f"{timestamp}_{desc[:keep]}".rstrip("_")
-    return stem
+    tag = clean_field(extra_tag)
+    suffix = f"_{tag}" if tag else ""
+    # 先按上限截断描述，再接上标记，保证标记不被截掉
+    budget = config.MAX_FILENAME_LENGTH - len(timestamp) - 1 - len(suffix)
+    if budget < 1:
+        return f"{timestamp}{suffix}"[: config.MAX_FILENAME_LENGTH] or timestamp
+    if len(desc) > budget:
+        desc = desc[:budget].rstrip("_")
+    return f"{timestamp}_{desc}{suffix}"

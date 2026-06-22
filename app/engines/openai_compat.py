@@ -15,7 +15,7 @@ import urllib.request
 from .. import config
 from ..models import SceneTags
 from .base import VisionEngine, EngineError
-from .prompt import PROMPT, parse_scene_tags
+from .prompt import build_prompt, parse_scene_tags
 
 # 可自动重试的 HTTP 状态码（限流 + 服务端错误）
 _RETRYABLE = {429, 500, 502, 503, 504, 529}
@@ -53,18 +53,24 @@ class OpenAICompatibleEngine(VisionEngine):
         if not self.api_key:
             raise EngineError(f"{self.display_name} 需要 API Key，请在界面里填写。")
 
-    def describe(self, frames: list[bytes]) -> SceneTags:
+    @staticmethod
+    def _image_part(data: bytes) -> dict:
+        b64 = base64.b64encode(data).decode("ascii")
+        return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
+
+    def describe(self, frames: list[bytes], reference: list[bytes] | None = None) -> SceneTags:
         if not frames:
             raise EngineError("没有可用于识别的帧")
         self.warmup()  # 校验配置齐全
+        ref = reference or []
 
-        content = [{"type": "text", "text": PROMPT}]
+        content = [{"type": "text", "text": build_prompt(with_identity=bool(ref), reference_count=len(ref))}]
+        if ref:
+            content.append({"type": "text", "text": "【参考人物照片】："})
+            content.extend(self._image_part(r) for r in ref)
+            content.append({"type": "text", "text": "【视频画面】："})
         for frame in frames:
-            b64 = base64.b64encode(frame).decode("ascii")
-            content.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
-            })
+            content.append(self._image_part(frame))
 
         payload = {
             "model": self.model,

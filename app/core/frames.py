@@ -61,6 +61,28 @@ def _extract_at(path: str, seconds: float, max_width: int) -> bytes | None:
     return proc.stdout or None
 
 
+def encode_image_file(path: str, max_width: int | None = None) -> bytes | None:
+    """把一张图片文件读出、等比缩放、编码成 JPEG 字节（用于本人参考照片）。"""
+    if not _HAS_PIL:
+        try:
+            with open(path, "rb") as f:
+                return f.read()  # 退化：直接读原图字节
+        except OSError:
+            return None
+    max_width = max_width or config.FRAME_MAX_WIDTH
+    try:
+        img = Image.open(path)
+        img = img.convert("RGB")
+        if img.width > max_width:
+            h = int(img.height * max_width / img.width)
+            img = img.resize((max_width, h))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=88)
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _even_positions(n: int, lo: float, hi: float) -> list[float]:
     """在 [lo, hi] 上均匀取 n 个位置（百分比）。"""
     if n <= 1:

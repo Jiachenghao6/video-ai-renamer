@@ -21,13 +21,15 @@ class VisionEngine(ABC):
     display_name: str = "未命名引擎"
 
     @abstractmethod
-    def describe(self, frames: list[bytes]) -> SceneTags:
-        """综合给定帧，输出三维度描述。
+    def describe(self, frames: list[bytes], reference: list[bytes] | None = None) -> SceneTags:
+        """综合给定帧，输出三维度描述（可选叠加本人身份比对）。
 
         Args:
             frames: 同一段视频抽取的若干帧，每帧为图片字节（JPEG）。
+            reference: 可选的「本人参考照片」字节列表；提供时模型会额外判断
+                视频主要人物是否为本人，并在结果的 is_self 中返回。
         Returns:
-            SceneTags：主体动作 / 场景环境 / 氛围调性 + 原始输出。
+            SceneTags：主体动作 / 场景环境 / 氛围调性 / is_self + 原始输出。
         Raises:
             EngineError: 调用后端失败（连接不上、模型缺失、超时等）。
         """

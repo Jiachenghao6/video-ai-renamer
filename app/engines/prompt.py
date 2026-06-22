@@ -29,6 +29,24 @@ PROMPT = (
     "氛围调性：xxx"
 ).format(moods="、".join(config.MOOD_TAGS))
 
+# 启用「本人识别」时，在画面帧之前会附带参考人物照片，并要求多输出一行身份判断。
+_IDENTITY_PREFIX = (
+    "注意：我在视频画面帧【之前】先给了你 {k} 张【参考人物照片】（同一个人）。"
+    "这些参考照片【只用于身份比对，不要写进下面的三维度描述】。\n\n"
+)
+_IDENTITY_SUFFIX = (
+    "\n\n完成上面三行后，再判断【视频画面】里出现的主要人物是否就是【参考照片】里的同一个人，"
+    "单独输出第四行（拿不准就答“否”）：\n"
+    "是否本人：是   或   是否本人：否"
+)
+
+
+def build_prompt(with_identity: bool = False, reference_count: int = 0) -> str:
+    """构造发给模型的中文 prompt。with_identity=True 时加入本人身份比对。"""
+    if with_identity and reference_count > 0:
+        return _IDENTITY_PREFIX.format(k=reference_count) + PROMPT + _IDENTITY_SUFFIX
+    return PROMPT
+
 
 def parse_scene_tags(text: str) -> SceneTags:
     """从模型输出里抽取三维度。允许中/英文冒号、缺行。"""
@@ -47,4 +65,8 @@ def parse_scene_tags(text: str) -> SceneTags:
         picked = [t for t in config.MOOD_TAGS if t in tags.mood]
         if picked:
             tags.mood = "、".join(picked[:2])
+    # 身份判断（启用本人识别时模型会多输出一行）
+    m = re.search(r"是否本人\s*[：:]\s*(是|否|yes|no|true|false)", text or "", re.IGNORECASE)
+    if m:
+        tags.is_self = m.group(1).strip().lower() in ("是", "yes", "true")
     return tags

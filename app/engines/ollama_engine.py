@@ -7,7 +7,7 @@ from __future__ import annotations
 from .. import config
 from ..models import SceneTags
 from .base import VisionEngine, EngineError
-from .prompt import PROMPT, parse_scene_tags
+from .prompt import build_prompt, parse_scene_tags
 
 
 class OllamaVisionEngine(VisionEngine):
@@ -71,14 +71,18 @@ class OllamaVisionEngine(VisionEngine):
             pass
 
     # -- 识别 -------------------------------------------------------------
-    def describe(self, frames: list[bytes]) -> SceneTags:
+    def describe(self, frames: list[bytes], reference: list[bytes] | None = None) -> SceneTags:
         if not frames:
             raise EngineError("没有可用于识别的帧")
+        ref = reference or []
+        prompt = build_prompt(with_identity=bool(ref), reference_count=len(ref))
+        # 参考照片放在最前，prompt 已说明「前 k 张是参考照片」
+        images = ref + frames
         client = self._get_client()
         try:
             resp = client.chat(
                 model=self.model,
-                messages=[{"role": "user", "content": PROMPT, "images": frames}],
+                messages=[{"role": "user", "content": prompt, "images": images}],
                 keep_alive=self.keep_alive,
                 options={"temperature": 0.2},
             )
