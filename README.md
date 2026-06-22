@@ -42,8 +42,9 @@ Built for emotional/B-roll footage libraries where you later search by content.
 - **Recursive** subfolder processing; renames in place.
 - **Already-named tracking** — skips files already in the naming format or in the processed ledger.
 - **Flag yourself** — optionally add reference photos of yourself; clips where you appear get a
-  tag (e.g. `_hjc`) so you can spot/filter them. Photos stay in `%APPDATA%`, never committed.
-  (VLM-based matching is approximate — good for a heads-up, not access control.)
+  tag (e.g. `_hjc`) plus the match score in the list. An **adjustable similarity threshold**
+  (lower = more tolerant of makeup / restyling / light retouching) controls sensitivity.
+  Photos stay in `%APPDATA%`, never committed. (VLM matching is approximate — a heads-up, not access control.)
 - **One-click undo** of the last batch (keeps the last 10 batches).
 - **Rate limiting (RPM)** + **automatic retry** with exponential backoff (honors `Retry-After`) so
   cloud free tiers don't get rate-limited.
@@ -142,8 +143,9 @@ YYYY-MM-DD_HHMM_主体动作_场景环境_氛围调性.mp4
 - **抽帧数按时长自动** —— 短片少抽、长片多抽（可选）。
 - **递归**处理子文件夹，就地重命名。
 - **已命名追踪** —— 跳过已是命名格式、或已处理过的文件。
-- **本人识别** —— 可添加本人参考照片；识别到你出现的片段会在文件名加标记（如 `_hjc`），方便挑出/筛选。
-  照片只存 `%APPDATA%`、**绝不进 git**。（基于视觉模型的比对是近似的，适合提醒、不适合当门禁。）
+- **本人识别** —— 可添加本人参考照片；识别到你出现的片段会在文件名加标记（如 `_hjc`）并显示相似度。
+  **相似阈值可调**（调低更宽松，容忍化妆/换造型/轻度修图）。照片只存 `%APPDATA%`、**绝不进 git**。
+  （基于视觉模型的比对是近似的，适合提醒、不适合当门禁。）
 - **一键撤销**上一批（保留最近 10 批）。
 - **速率限制（RPM）** + **自动重试**（指数退避，尊重 `Retry-After`），云端免费层不易被限流。
 - **设置改即存** —— 引擎、模型、API Key、各参数一改动就保存。

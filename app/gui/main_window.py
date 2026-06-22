@@ -225,6 +225,14 @@ class MainWindow(QMainWindow):
         self.self_tag_edit.setMaximumWidth(90)
         pr.addWidget(self.self_tag_edit)
         pr.addSpacing(10)
+        pr.addWidget(QLabel("相似阈值", objectName="SectionLabel"))
+        self.self_threshold_spin = QSpinBox()
+        self.self_threshold_spin.setRange(*config.SELF_THRESHOLD_RANGE)
+        self.self_threshold_spin.setValue(self._settings.self_threshold)
+        self.self_threshold_spin.setSuffix(" %")
+        self.self_threshold_spin.setToolTip("相似度≥此值才算本人。化妆/换造型常变可调低些（如 50）；越高越严格")
+        pr.addWidget(self.self_threshold_spin)
+        pr.addSpacing(10)
         self.add_photos_btn = QPushButton("本人照片…")
         self.add_photos_btn.setCursor(Qt.PointingHandCursor)
         self.add_photos_btn.clicked.connect(self._add_photos)
@@ -449,6 +457,7 @@ class MainWindow(QMainWindow):
         self._settings.rpm = self.rpm_spin.value()
         self._settings.flag_self = self.flag_self_cb.isChecked()
         self._settings.self_tag = self.self_tag_edit.text().strip()
+        self._settings.self_threshold = self.self_threshold_spin.value()
         self._settings.save()
 
     # ----------------------------------------------------- 改即存（自动保存）
@@ -466,6 +475,7 @@ class MainWindow(QMainWindow):
         self.skip_named_cb.toggled.connect(self._autosave)
         self.frame_auto_cb.toggled.connect(self._autosave)
         self.flag_self_cb.toggled.connect(self._autosave)
+        self.self_threshold_spin.valueChanged.connect(self._autosave)
         # 文本框（API Key / 接口地址 / 标记名）：防抖写盘，避免每次按键都写
         self.key_edit.textChanged.connect(self._schedule_save)
         self.baseurl_edit.textChanged.connect(self._schedule_save)
@@ -611,6 +621,7 @@ class MainWindow(QMainWindow):
             api_key=api_key, base_url=base_url,
             frame_opts=self._frame_opts(), rpm=self.rpm_spin.value(),
             reference=reference, self_tag=self_tag,
+            self_threshold=self.self_threshold_spin.value(),
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_ok.connect(self._on_finished)
@@ -629,9 +640,13 @@ class MainWindow(QMainWindow):
         else:
             self._set_cell(row, COL_NEW, record.new_name)
             is_self = getattr(record.tags, "is_self", False)
-            self._set_cell(row, COL_STATUS, "完成 · 本人⚠" if is_self else "完成")
-            if is_self:  # 命中本人：状态标橙色提醒
+            score = getattr(record.tags, "self_score", -1)
+            if is_self:  # 命中本人：状态标橙色提醒，并显示相似度
+                txt = f"完成 · 本人⚠ {score}%" if score >= 0 else "完成 · 本人⚠"
+                self._set_cell(row, COL_STATUS, txt)
                 self.table.item(row, COL_STATUS).setForeground(QColor("#BA7517"))
+            else:
+                self._set_cell(row, COL_STATUS, "完成")
             item = self.table.item(row, COL_NEW)
             item.setFlags(item.flags() | Qt.ItemIsEditable)
         self._loading = False
@@ -671,6 +686,7 @@ class MainWindow(QMainWindow):
         self.rpm_spin.setEnabled(not busy)
         self.flag_self_cb.setEnabled(not busy)
         self.self_tag_edit.setEnabled(not busy)
+        self.self_threshold_spin.setEnabled(not busy)
         self.add_photos_btn.setEnabled(not busy)
         self.undo_btn.setEnabled(not busy and history_mod.has_undoable_batch())
 

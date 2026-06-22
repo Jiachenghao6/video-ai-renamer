@@ -60,6 +60,7 @@ class Settings:
         # 本人识别
         self.flag_self: bool = False
         self.self_tag: str = "hjc"
+        self.self_threshold: int = config.SELF_THRESHOLD_DEFAULT
         self.load()
 
     def load(self) -> None:
@@ -80,6 +81,7 @@ class Settings:
         self.rpm = int(d.get("rpm", self.rpm))
         self.flag_self = bool(d.get("flag_self", self.flag_self))
         self.self_tag = d.get("self_tag", self.self_tag)
+        self.self_threshold = int(d.get("self_threshold", self.self_threshold))
 
     def save(self) -> None:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -96,6 +98,7 @@ class Settings:
             "rpm": self.rpm,
             "flag_self": self.flag_self,
             "self_tag": self.self_tag,
+            "self_threshold": self.self_threshold,
         }
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)

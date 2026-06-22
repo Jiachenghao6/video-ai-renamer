@@ -11,7 +11,8 @@ class SceneTags:
     subject_action: str = ""   # 主体动作
     scene_env: str = ""        # 场景环境
     mood: str = ""             # 氛围调性
-    is_self: bool = False      # 画面主要人物是否疑似「本人」（启用本人识别时）
+    is_self: bool = False      # 画面主要人物是否疑似「本人」（按相似度阈值判定）
+    self_score: int = -1       # 与本人参考照的相似度 0-100；-1=未评估
     raw: str = ""              # 模型原始输出（存档/排查用）
 
     def is_empty(self) -> bool:

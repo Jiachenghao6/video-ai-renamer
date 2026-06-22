@@ -121,6 +121,10 @@ FRAME_COUNT_RANGE = (1, 8)
 FRAME_CANDIDATES_RANGE = (4, 24)
 FRAME_WIDTH_RANGE = (384, 1536)
 
+# 本人识别：相似度 ≥ 阈值才算「本人」。调低更宽松（化妆/换造型也算），调高更严格。
+SELF_THRESHOLD_DEFAULT = 60
+SELF_THRESHOLD_RANGE = (0, 100)
+
 
 def auto_frame_count(duration_sec: float) -> int:
     """按视频时长自动决定抽帧数：短片少抽、长片多抽。"""

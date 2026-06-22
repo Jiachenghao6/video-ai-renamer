@@ -35,9 +35,11 @@ _IDENTITY_PREFIX = (
     "这些参考照片【只用于身份比对，不要写进下面的三维度描述】。\n\n"
 )
 _IDENTITY_SUFFIX = (
-    "\n\n完成上面三行后，再判断【视频画面】里出现的主要人物是否就是【参考照片】里的同一个人，"
-    "单独输出第四行（拿不准就答“否”）：\n"
-    "是否本人：是   或   是否本人：否"
+    "\n\n完成上面三行后，再比较【视频画面】里的主要人物和【参考照片】是不是同一个人。"
+    "此人可能化妆、换发型/造型，或对照片做过轻度修图——请主要依据"
+    "五官比例、脸型与骨架来判断，不要因为妆容、发型、滤镜或角度差异就否定。"
+    "单独输出第四行，给一个相似度分数（0-100 的整数，越大越像；同一个人通常 70 以上）：\n"
+    "相似度：N"
 )
 
 
@@ -66,7 +68,14 @@ def parse_scene_tags(text: str) -> SceneTags:
         if picked:
             tags.mood = "、".join(picked[:2])
     # 身份判断（启用本人识别时模型会多输出一行）
-    m = re.search(r"是否本人\s*[：:]\s*(是|否|yes|no|true|false)", text or "", re.IGNORECASE)
-    if m:
-        tags.is_self = m.group(1).strip().lower() in ("是", "yes", "true")
+    body = text or ""
+    ms = re.search(r"相似度\s*[：:]\s*(\d{1,3})", body)
+    if ms:
+        tags.self_score = max(0, min(100, int(ms.group(1))))
+    else:
+        # 兼容模型仍按「是否本人：是/否」回答的情况
+        my = re.search(r"是否本人\s*[：:]\s*(是|否|yes|no|true|false)", body, re.IGNORECASE)
+        if my:
+            yes = my.group(1).strip().lower() in ("是", "yes", "true")
+            tags.self_score = 85 if yes else 10
     return tags

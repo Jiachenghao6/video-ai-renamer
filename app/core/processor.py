@@ -28,7 +28,8 @@ def process_one(path: str, engine: VisionEngine, frame_opts: dict | None = None,
                 limiter: "RateLimiter | None" = None,
                 should_stop: Optional[StopCheck] = None,
                 reference: list[bytes] | None = None,
-                self_tag: str = "") -> RenameRecord:
+                self_tag: str = "",
+                self_threshold: int = 60) -> RenameRecord:
     """处理单个视频，返回重命名记录（失败时记录里带 error，不抛出）。"""
     frame_opts = frame_opts or {}
     original_name = os.path.basename(path)
@@ -52,6 +53,11 @@ def process_one(path: str, engine: VisionEngine, frame_opts: dict | None = None,
         if limiter is not None:
             limiter.acquire(should_stop)  # 发请求前按 RPM 节流
         tags = engine.describe(frame_bytes, reference=reference)
+        # 按相似度阈值判定是否本人（有参考照片时才判）
+        if reference and tags.self_score >= 0:
+            tags.is_self = tags.self_score >= self_threshold
+        else:
+            tags.is_self = False
         extra = self_tag if (tags.is_self and self_tag) else ""
         stem = naming_mod.build_stem(timestamp, tags, extra_tag=extra)
         new_path, new_name = renamer_mod.rename_file(path, stem)
@@ -78,6 +84,7 @@ def run_batch(
     rpm: int = 0,
     reference: list[bytes] | None = None,
     self_tag: str = "",
+    self_threshold: int = 60,
     progress_cb: Optional[ProgressCallback] = None,
     should_stop: Optional[StopCheck] = None,
 ) -> Batch:
@@ -112,7 +119,8 @@ def run_batch(
                 )
             else:
                 record = process_one(path, engine, frame_opts, limiter, should_stop,
-                                     reference=reference, self_tag=self_tag)
+                                     reference=reference, self_tag=self_tag,
+                                     self_threshold=self_threshold)
                 # 成功改名 → 记入已处理清单
                 if not record.error and record.fingerprint:
                     ledger.mark(record.fingerprint, record.new_name)
