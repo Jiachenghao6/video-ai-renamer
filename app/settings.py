@@ -60,6 +60,8 @@ class Settings:
         self.frame_max_width: int = config.FRAME_MAX_WIDTH
         self.frame_auto: bool = config.FRAME_AUTO_DEFAULT
         self.extract_audio: bool = config.EXTRACT_AUDIO_DEFAULT
+        self.detect_log: bool = config.DETECT_LOG_DEFAULT
+        self.log_threshold: int = config.LOG_SCORE_THRESHOLD_DEFAULT
         self.rpm: int = config.RPM_DEFAULT
         # 本人识别
         self.flag_self: bool = False
@@ -85,6 +87,8 @@ class Settings:
         self.frame_max_width = int(d.get("frame_max_width", self.frame_max_width))
         self.frame_auto = bool(d.get("frame_auto", self.frame_auto))
         self.extract_audio = bool(d.get("extract_audio", self.extract_audio))
+        self.detect_log = bool(d.get("detect_log", self.detect_log))
+        self.log_threshold = int(d.get("log_threshold", self.log_threshold))
         self.rpm = int(d.get("rpm", self.rpm))
         self.flag_self = bool(d.get("flag_self", self.flag_self))
         self.self_tag = d.get("self_tag", self.self_tag)
@@ -105,6 +109,8 @@ class Settings:
             "frame_max_width": self.frame_max_width,
             "frame_auto": self.frame_auto,
             "extract_audio": self.extract_audio,
+            "detect_log": self.detect_log,
+            "log_threshold": self.log_threshold,
             "rpm": self.rpm,
             "flag_self": self.flag_self,
             "self_tag": self.self_tag,

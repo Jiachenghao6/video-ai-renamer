@@ -25,6 +25,20 @@ def is_named(filename: str) -> bool:
     return bool(_NAMED_RE.match(stem))
 
 
+_LOG_SUFFIX_RE = re.compile(rf"_{re.escape(config.LOG_TAG)}$", re.IGNORECASE)
+
+
+def has_log_suffix(stem: str) -> bool:
+    """stem 是否已以 _log 结尾（大小写不敏感）。"""
+    return bool(_LOG_SUFFIX_RE.search(stem))
+
+
+def add_log_suffix(stem: str) -> str:
+    """在 stem 末尾加上 _log；已带则原样返回（幂等，不会叠成 _log_log）。"""
+    base = _LOG_SUFFIX_RE.sub("", stem)  # 先去掉可能已有的，再补一个
+    return f"{base}_{config.LOG_TAG}"
+
+
 def clean_field(text: str) -> str:
     """清洗单个维度：去非法字符/空格/标点，词间用下划线连接。"""
     if not text:
@@ -37,10 +51,11 @@ def clean_field(text: str) -> str:
     return text.strip("_")
 
 
-def build_stem(timestamp: str, tags: SceneTags, extra_tag: str = "") -> str:
+def build_stem(timestamp: str, tags: SceneTags, extra_tags: list[str] | None = None) -> str:
     """生成文件名主体（不含扩展名），并控制总长不超过上限。
 
-    extra_tag：可选的附加标记（如本人标记 hjc），会放在末尾。
+    extra_tags：可选的附加标记列表（如本人标记 hjc、Log 标记 log），依次放在末尾，
+    且会优先保留——先按上限截断描述，再接标记，保证标记不被截掉。
     """
     parts = [clean_field(tags.subject_action), clean_field(tags.scene_env), clean_field(tags.mood)]
     parts = [p for p in parts if p]
@@ -49,8 +64,9 @@ def build_stem(timestamp: str, tags: SceneTags, extra_tag: str = "") -> str:
     if not desc:
         desc = "未识别"
 
-    tag = clean_field(extra_tag)
-    suffix = f"_{tag}" if tag else ""
+    cleaned = [clean_field(t) for t in (extra_tags or [])]
+    cleaned = [t for t in cleaned if t]
+    suffix = "".join(f"_{t}" for t in cleaned)
     # 先按上限截断描述，再接上标记，保证标记不被截掉
     budget = config.MAX_FILENAME_LENGTH - len(timestamp) - 1 - len(suffix)
     if budget < 1:

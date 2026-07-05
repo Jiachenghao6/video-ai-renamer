@@ -131,6 +131,36 @@ SELF_THRESHOLD_DEFAULT = 60
 SELF_THRESHOLD_RANGE = (0, 100)
 
 # ---------------------------------------------------------------------------
+# Log / flat 画面检测（视觉启发式，加权打分制 0-100）
+# ---------------------------------------------------------------------------
+# 两个物理事实做主判据：
+#   1. Log 曲线抬升一切 → 真 Log 几乎没有深黑像素，p1 黑位 ~24+；夜景/逆光必有真深黑。
+#   2. Log 压缩两端和色度 → 真 Log 几乎没有溢出高光和强饱和像素；雾天常有。
+# 7 个软指标（线性 ramp → 0-1 子分）加权合成帧分，3 个否决封顶防强反证被稀释。
+DETECT_LOG_DEFAULT = False      # 是否检测 Log 画面并在文件名加标记（默认关，opt-in）
+LOG_TAG = "log"                 # 检测到 Log 时追加到文件名末尾的标记
+LOG_SCORE_THRESHOLD_DEFAULT = 60  # 片分 ≥ 此值判为 Log；调低抓漏判、调高防误判
+LOG_SCORE_RANGE = (0, 100)
+
+LOG_BLACK_FLOOR_RAMP = (12, 24)    # p1 黑位抬升 ramp（起点, 满分）；F-Log/OPPO Log 黑位 ~24-40
+LOG_DEEP_BLACK_LEVEL = 16          # 「深黑」像素的灰阶上限
+LOG_DEEP_FRAC_RAMP = (0.002, 0.03) # 深黑占比 ramp（满分, 零分）；真 Log ≈ 0
+LOG_CLIP_LEVEL = 250               # 「溢出高光」灰阶下限
+LOG_CLIP_FRAC_RAMP = (0.003, 0.04)
+LOG_SAT_HI_LEVEL = 110             # 「强饱和」像素的 S 下限
+LOG_SAT_HI_FRAC_RAMP = (0.02, 0.15)
+LOG_SAT_MEAN_RAMP = (35, 80)       # 放宽：晴天 Log sat~52 仍得 ~0.6
+LOG_CONTRAST_RAMP = (34, 58)       # 放宽：晴天 Log ~45 仍得 ~0.55
+LOG_MIDTONE_TRAPEZOID = (45, 80, 150, 200)  # 均亮度梯形：Log 中灰落在 ~100-130
+# 权重顺序：黑位 / 深黑 / 溢出 / 强饱和 / 饱和均值 / 对比度 / 中间调
+LOG_WEIGHTS = (0.26, 0.22, 0.10, 0.14, 0.12, 0.10, 0.06)
+# 否决封顶：强反证直接把帧分压下去
+LOG_VETO_DEEP_FRAC, LOG_VETO_DEEP_CAP = 0.06, 25   # 有真深黑 → 物理上不可能是 Log
+LOG_VETO_SAT_FRAC, LOG_VETO_SAT_CAP = 0.20, 30     # 大量强饱和 → 雾天带彩色主体
+LOG_VETO_CLIP_FRAC, LOG_VETO_CLIP_CAP = 0.06, 40   # 高光硬溢出 → Rec709 晴天/逆光
+LOG_FRAME_MEAN_VALID = (30, 225)   # 帧均亮度在此区间外不参与打分（近黑/近白无曲线信息）
+
+# ---------------------------------------------------------------------------
 # 抽音（混合识别：把视频音轨抽成极低码率 MP3，连同画面帧一起发给云端多模态模型）
 # ---------------------------------------------------------------------------
 EXTRACT_AUDIO_DEFAULT = False   # 是否附带音频识别（默认关，opt-in；仅云端模型有效）

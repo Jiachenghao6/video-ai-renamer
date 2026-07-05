@@ -41,7 +41,9 @@ class BatchWorker(QThread):
                  api_keys: list[str] | None = None, auto_route: bool = False,
                  frame_opts: dict | None = None, rpm: int = 0,
                  reference: list[bytes] | None = None, self_tag: str = "",
-                 self_threshold: int = 60, extract_audio: bool = False, parent=None):
+                 self_threshold: int = 60, extract_audio: bool = False,
+                 detect_log: bool = False, log_only: bool = False,
+                 log_threshold: int = 60, parent=None):
         super().__init__(parent)
         self._folders = folders
         self._engine_key = engine_key
@@ -58,6 +60,9 @@ class BatchWorker(QThread):
         self._self_tag = self_tag
         self._self_threshold = self_threshold
         self._extract_audio = extract_audio
+        self._detect_log = detect_log
+        self._log_only = log_only
+        self._log_threshold = log_threshold
         self._stop = False
 
     def request_stop(self) -> None:
@@ -65,6 +70,18 @@ class BatchWorker(QThread):
 
     def run(self) -> None:  # 在子线程执行
         try:
+            if self._log_only:
+                # 只扫描 Log：纯本地、不需要引擎/API Key
+                batch = processor.run_log_scan(
+                    self._folders,
+                    recursive=self._recursive,
+                    frame_opts=self._frame_opts,
+                    log_threshold=self._log_threshold,
+                    progress_cb=lambda done, total, rec: self.progress.emit(done, total, rec),
+                    should_stop=lambda: self._stop,
+                )
+                self.finished_ok.emit(batch)
+                return
             engine = registry.get_engine(
                 self._engine_key, model=self._model,
                 api_key=self._api_key, base_url=self._base_url,
@@ -81,6 +98,8 @@ class BatchWorker(QThread):
                 self_tag=self._self_tag,
                 self_threshold=self._self_threshold,
                 extract_audio=self._extract_audio,
+                detect_log=self._detect_log,
+                log_threshold=self._log_threshold,
                 progress_cb=lambda done, total, rec: self.progress.emit(done, total, rec),
                 should_stop=lambda: self._stop,
             )

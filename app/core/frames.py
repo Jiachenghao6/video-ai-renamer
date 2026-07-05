@@ -151,6 +151,95 @@ def _score_frame(data: bytes) -> float:
     return sharpness * factor
 
 
+def _ramp_up(x: float, lo: float, hi: float) -> float:
+    """x ≤ lo 得 0，x ≥ hi 得 1，线性过渡。"""
+    return max(0.0, min(1.0, (x - lo) / (hi - lo)))
+
+
+def _ramp_dn(x: float, lo: float, hi: float) -> float:
+    """x ≤ lo 得 1，x ≥ hi 得 0，线性过渡。"""
+    return max(0.0, min(1.0, (hi - x) / (hi - lo)))
+
+
+def _frame_log_score(data: bytes) -> float | None:
+    """单帧的 Log 可能性打分 0-100；近黑/近白帧或解码失败返回 None（不参与）。
+
+    7 个软指标加权（详见 config 里的 LOG_* 常量）+ 3 个否决封顶。
+    全部统计量从两个直方图（luma + HSV 饱和度）派生，纯 Pillow、极快。
+    """
+    try:
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception:  # noqa: BLE001
+        return None
+    lh = img.convert("L").histogram()[:256]
+    sh = img.convert("HSV").histogram()[256:512]
+    total = sum(lh) or 1
+
+    mean = sum(i * c for i, c in enumerate(lh)) / total
+    lo, hi = config.LOG_FRAME_MEAN_VALID
+    if mean < lo or mean > hi:
+        return None  # 近黑/近白帧无曲线信息
+
+    var = sum(i * i * c for i, c in enumerate(lh)) / total - mean * mean
+    contrast = max(0.0, var) ** 0.5
+    # p1 黑位：累计到 1% 处的灰阶
+    acc, p1 = 0, 0
+    for level, cnt in enumerate(lh):
+        acc += cnt
+        if acc >= total * 0.01:
+            p1 = level
+            break
+    deep_frac = sum(lh[:config.LOG_DEEP_BLACK_LEVEL]) / total
+    clip_frac = sum(lh[config.LOG_CLIP_LEVEL:]) / total
+    sat_mean = sum(i * c for i, c in enumerate(sh)) / total
+    sat_hi_frac = sum(sh[config.LOG_SAT_HI_LEVEL:]) / total
+
+    a, b, c2, d = config.LOG_MIDTONE_TRAPEZOID
+    mid = _ramp_up(mean, a, b) if mean < b else _ramp_dn(mean, c2, d)
+
+    subs = (
+        _ramp_up(p1, *config.LOG_BLACK_FLOOR_RAMP),        # 黑位抬升
+        _ramp_dn(deep_frac, *config.LOG_DEEP_FRAC_RAMP),   # 深黑像素≈0
+        _ramp_dn(clip_frac, *config.LOG_CLIP_FRAC_RAMP),   # 无溢出高光
+        _ramp_dn(sat_hi_frac, *config.LOG_SAT_HI_FRAC_RAMP),  # 无强饱和像素
+        _ramp_dn(sat_mean, *config.LOG_SAT_MEAN_RAMP),     # 饱和度均值低
+        _ramp_dn(contrast, *config.LOG_CONTRAST_RAMP),     # 对比度低
+        mid,                                               # 中间调居中
+    )
+    score = 100.0 * sum(w * s for w, s in zip(config.LOG_WEIGHTS, subs))
+    # 否决封顶：强反证不被加权平均稀释
+    if deep_frac >= config.LOG_VETO_DEEP_FRAC:
+        score = min(score, config.LOG_VETO_DEEP_CAP)
+    if sat_hi_frac >= config.LOG_VETO_SAT_FRAC:
+        score = min(score, config.LOG_VETO_SAT_CAP)
+    if clip_frac >= config.LOG_VETO_CLIP_FRAC:
+        score = min(score, config.LOG_VETO_CLIP_CAP)
+    return score
+
+
+def detect_log_score(frames: list[bytes]) -> float:
+    """整段素材的 Log 可能性 0-100：帧分做鲁棒聚合（抗个别怪帧）。"""
+    if not _HAS_PIL or not frames:
+        return 0.0
+    scores = sorted(s for s in (_frame_log_score(f) for f in frames) if s is not None)
+    n = len(scores)
+    if n == 0:
+        return 0.0  # 全部近黑/近白 → 按夜景等处理，不判 Log
+    if n >= 5:
+        return sum(scores[1:-1]) / (n - 2)  # 去最高最低的截尾均值
+    if n >= 3:
+        return scores[n // 2] if n % 2 else (scores[n // 2 - 1] + scores[n // 2]) / 2
+    return sum(scores) / n
+
+
+def detect_log(frames: list[bytes], threshold: float | None = None) -> bool:
+    """这段素材是否为 Log/flat：片分 ≥ 阈值。threshold 缺省取 config 默认。"""
+    if not _HAS_PIL or not frames:
+        return False
+    t = threshold if threshold is not None else config.LOG_SCORE_THRESHOLD_DEFAULT
+    return detect_log_score(frames) >= t
+
+
 def _pick_best_spread(scored: list[tuple[float, bytes, float]], count: int) -> list[bytes]:
     """scored=(位置, 字节, 分数)。把候选按时间分成 count 段，每段取分数最高的一张。
 

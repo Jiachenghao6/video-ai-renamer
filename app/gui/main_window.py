@@ -48,6 +48,7 @@ class MainWindow(QMainWindow):
         self._current_batch: Batch | None = None
         self._row_record: dict[int, RenameRecord] = {}
         self._loading = False
+        self._log_scan_mode = False  # 当前批次是否为「只扫描 Log」
         self._key_loading = False  # 程序化填充 key 控件时不回写设置
         self._ready = False  # 初始化期间不触发自动保存
 
@@ -204,6 +205,24 @@ class MainWindow(QMainWindow):
         fr.addWidget(self.audio_cb)
 
         fr.addSpacing(10)
+        self.detect_log_cb = QCheckBox("检测 Log")
+        self.detect_log_cb.setToolTip(
+            f"用画面启发式（低饱和+低对比+黑位抬高）判断是否 Log/flat 素材，"
+            f"是则在文件名末尾加「{config.LOG_TAG}」标记，方便之后挑出来调色还原"
+        )
+        self.detect_log_cb.setChecked(self._settings.detect_log)
+        fr.addWidget(self.detect_log_cb)
+        self.log_threshold_spin = QSpinBox()
+        self.log_threshold_spin.setRange(*config.LOG_SCORE_RANGE)
+        self.log_threshold_spin.setValue(self._settings.log_threshold)
+        self.log_threshold_spin.setToolTip(
+            "Log 判定阈值：画面打分（0-100）≥ 此值判为 Log。\n"
+            "调低更容易命中（抓漏判），调高更严格（防误判）。\n"
+            "「只扫描 Log」的结果会显示每个视频的分数，可据此校准。"
+        )
+        fr.addWidget(self.log_threshold_spin)
+
+        fr.addSpacing(10)
         fr.addWidget(QLabel("速率", objectName="SectionLabel"))
         self.rpm_spin = QSpinBox()
         self.rpm_spin.setRange(*config.RPM_RANGE)
@@ -346,6 +365,15 @@ class MainWindow(QMainWindow):
         self.start_btn.clicked.connect(self._start)
         self.start_btn.setEnabled(False)
         btn_row.addWidget(self.start_btn)
+        self.log_scan_btn = QPushButton("只扫描 Log")
+        self.log_scan_btn.setToolTip(
+            "只检测画面是否 Log/flat（纯本地、不调用 AI、不需 API Key），"
+            "是则在文件名末尾加「log」标记；对已命名过的文件也生效，方便之后挑出来调色还原"
+        )
+        self.log_scan_btn.setCursor(Qt.PointingHandCursor)
+        self.log_scan_btn.clicked.connect(self._start_log_scan)
+        self.log_scan_btn.setEnabled(False)
+        btn_row.addWidget(self.log_scan_btn)
         self.undo_btn = QPushButton("撤销上一批")
         self.undo_btn.setCursor(Qt.PointingHandCursor)
         self.undo_btn.clicked.connect(self._undo)
@@ -582,6 +610,8 @@ class MainWindow(QMainWindow):
         self._settings.frame_max_width = self.frame_width_spin.value()
         self._settings.frame_auto = self.frame_auto_cb.isChecked()
         self._settings.extract_audio = self.audio_cb.isChecked()
+        self._settings.detect_log = self.detect_log_cb.isChecked()
+        self._settings.log_threshold = self.log_threshold_spin.value()
         self._settings.rpm = self.rpm_spin.value()
         self._settings.flag_self = self.flag_self_cb.isChecked()
         self._settings.self_tag = self.self_tag_edit.text().strip()
@@ -604,6 +634,8 @@ class MainWindow(QMainWindow):
         self.skip_named_cb.toggled.connect(self._autosave)
         self.frame_auto_cb.toggled.connect(self._autosave)
         self.audio_cb.toggled.connect(self._autosave)
+        self.detect_log_cb.toggled.connect(self._autosave)
+        self.log_threshold_spin.valueChanged.connect(self._autosave)
         self.flag_self_cb.toggled.connect(self._autosave)
         self.self_threshold_spin.valueChanged.connect(self._autosave)
         self.auto_route_cb.toggled.connect(self._autosave)
@@ -669,6 +701,7 @@ class MainWindow(QMainWindow):
         self.table.setRowCount(0)
         self._loading = False
         self.start_btn.setEnabled(False)
+        self.log_scan_btn.setEnabled(False)
         self.progress.setValue(0)
         self.progress_label.setText("")
 
@@ -705,6 +738,7 @@ class MainWindow(QMainWindow):
         self._loading = False
 
         self.start_btn.setEnabled(len(self._paths) > 0)
+        self.log_scan_btn.setEnabled(len(self._paths) > 0)
         self.progress.setValue(0)
         if self._paths:
             self.progress_label.setText(
@@ -761,6 +795,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "缺少接口地址", "自定义端点需要填写接口地址（base_url）。")
             return
 
+        self._log_scan_mode = False
         # 本人识别：加载参考照片
         reference: list[bytes] = []
         self_tag = ""
@@ -789,6 +824,36 @@ class MainWindow(QMainWindow):
             reference=reference, self_tag=self_tag,
             self_threshold=self.self_threshold_spin.value(),
             extract_audio=self.audio_cb.isChecked(),
+            detect_log=self.detect_log_cb.isChecked(),
+            log_threshold=self.log_threshold_spin.value(),
+        )
+        self._worker.progress.connect(self._on_progress)
+        self._worker.finished_ok.connect(self._on_finished)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.start()
+
+    def _start_log_scan(self) -> None:
+        """只扫描 Log 并加 _log 标记：纯本地、不调用 AI、不需 API Key。"""
+        if not self._folders:
+            return
+        self._log_scan_mode = True
+        self._persist_settings()
+        self._set_busy(True)
+        self._load_folder_into_table()
+        total = self.table.rowCount()
+        if total == 0:
+            self._set_busy(False)
+            return
+        self.progress.setMaximum(total)
+        self.progress.setValue(0)
+        self.progress_label.setText(f"扫描 Log 中… 共 {total} 个")
+
+        self._worker = BatchWorker(
+            list(self._folders), self._current_engine_key(), "",
+            self.recursive_cb.isChecked(), self.skip_named_cb.isChecked(),
+            frame_opts=self._frame_opts(),
+            log_only=True,
+            log_threshold=self.log_threshold_spin.value(),
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_ok.connect(self._on_finished)
@@ -799,11 +864,21 @@ class MainWindow(QMainWindow):
         row = done - 1
         self._row_record[row] = record
         self._loading = True
+        score = getattr(record, "log_score", -1)
         if record.skipped:
-            self._set_cell(row, COL_STATUS, "已命名·跳过")
+            if self._log_scan_mode:
+                txt = f"{score} 分·非 Log" if score >= 0 else "已带 log·跳过"
+            else:
+                txt = "已命名·跳过"
+            self._set_cell(row, COL_STATUS, txt)
         elif record.error:
             self._set_cell(row, COL_NEW, "")
             self._set_cell(row, COL_STATUS, f"失败：{record.error}")
+        elif self._log_scan_mode:
+            self._set_cell(row, COL_NEW, record.new_name)
+            self._set_cell(row, COL_STATUS, f"Log {score} 分·已标记" if score >= 0 else "已加 log")
+            item = self.table.item(row, COL_NEW)
+            item.setFlags(item.flags() | Qt.ItemIsEditable)
         else:
             self._set_cell(row, COL_NEW, record.new_name)
             is_self = getattr(record.tags, "is_self", False)
@@ -836,6 +911,7 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool) -> None:
         self.start_btn.setEnabled(not busy and self.table.rowCount() > 0)
+        self.log_scan_btn.setEnabled(not busy and self.table.rowCount() > 0)
         self.choose_btn.setEnabled(not busy)
         self.clear_folders_btn.setEnabled(not busy)
         self.engine_combo.setEnabled(not busy)
@@ -850,6 +926,9 @@ class MainWindow(QMainWindow):
         self.frame_cand_spin.setEnabled(not busy and self.frame_mode_combo.currentData() == "smart")
         self.cand_label.setEnabled(not busy and self.frame_mode_combo.currentData() == "smart")
         self.frame_auto_cb.setEnabled(not busy)
+        self.audio_cb.setEnabled(not busy)
+        self.detect_log_cb.setEnabled(not busy)
+        self.log_threshold_spin.setEnabled(not busy)
         self.frame_count_spin.setEnabled(not busy and not self.frame_auto_cb.isChecked())
         self.rpm_spin.setEnabled(not busy)
         self.flag_self_cb.setEnabled(not busy)

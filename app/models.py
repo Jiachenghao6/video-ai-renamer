@@ -31,6 +31,7 @@ class RenameRecord:
     error: Optional[str] = None  # 该文件处理失败时的错误信息
     skipped: bool = False        # 因「已命名」被跳过
     fingerprint: str = ""        # 内容指纹（用于已处理清单/撤销时同步）
+    log_score: int = -1          # Log 可能性打分 0-100；-1=未评估（供 UI 展示/校准阈值）
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -49,6 +50,7 @@ class RenameRecord:
             error=d.get("error"),
             skipped=d.get("skipped", False),
             fingerprint=d.get("fingerprint", ""),
+            log_score=d.get("log_score", -1),
         )
 
 
